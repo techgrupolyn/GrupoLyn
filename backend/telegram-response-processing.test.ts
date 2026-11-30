@@ -50,3 +50,16 @@ test('server token required, no browser-origin requests and no cookie/session pr
  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 
+test('metadata paginates beyond a thousand messages and hashes enriched content without calling AI',async()=>{
+ const f=fixture(),rows=Array.from({length:1200},(_,n)=>({...row,id:'central:'+n,telegram_message_id:n+1,telegram_update_id:n+1})),queries:string[]=[];
+ const deps={...f.deps,pool:{query:async(sql:string,args:any[]=[])=>{queries.push(sql);return{rows:rows.filter(r=>r.telegram_message_id>Number(args.at(-1))).slice(0,1001)};}}};
+ const first:any=await processTelegramResponses(deps,{...request,mode:'metadata',messages:[]});assert.equal(first.messages.length,1000);assert.equal(first.nextCursor,'1000');assert.match(first.messages[0].contentHash,/^[a-f0-9]{64}$/);
+ const second:any=await processTelegramResponses(deps,{...request,mode:'metadata',messages:[],cursor:first.nextCursor});assert.equal(second.messages.length,200);assert.equal(second.nextCursor,undefined);assert.equal(f.calls.length,0);assert.ok(queries.every(q=>q.includes('where telegram_message_id>')));
+ await assert.rejects(processTelegramResponses(deps,{...request,mode:'metadata',messages:[],cursor:'0;drop'}),/invalid_response_cursor/);
+});
+test('subcontract context uses its own authorized target and no invented work or client',async()=>{
+ const f=fixture();let query='',params:any[]=[];const deps={...f.deps,pool:{query:async(sql:string,args:any[]=[])=>{query=sql;params=args;return{rows:[{...row,autor_tipo:'subcontrata'}]};}}};
+ const value:any=await processTelegramResponses(deps,{...request,mode:'preview',messages:[],groupType:'subcontrata',subcontractorId:group});
+ assert.equal(value.messages.length,1);assert.ok(query.includes('telegram_subcontract_response_ready'));assert.ok(!query.includes('join proyectos'));assert.equal(params[4],group);assert.ok(!params.includes('fake-project'));
+});
+
