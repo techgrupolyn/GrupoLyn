@@ -63,3 +63,10 @@ test('subcontract context uses its own authorized target and no invented work or
  assert.equal(value.messages.length,1);assert.ok(query.includes('telegram_subcontract_response_ready'));assert.ok(!query.includes('join proyectos'));assert.equal(params[4],group);assert.ok(!params.includes('fake-project'));
 });
 
+test('catalog and generation reuse all active registered specialists, including general, budgets and configured additions',async()=>{
+ const f=fixture(),active=[{id:'general'},{id:'presupuestos'},{id:'obra_17'}];const deps={...f.deps,pool:{query:async(sql:string)=>sql.includes('from mensajes')?{rows:[row]}:{rows:active}},resolveSpecialist:(id:string)=>active.some(s=>s.id===id)?{id,nombre:'Registro '+id,modelo:'flash',system_prompt:'Prompt maestro existente '+id}:undefined,callAgent:async(prompt:string,model:any,system:string)=>{f.calls.push({prompt,system});return{text:'{"text":"Consulta económica pendiente de revisión"}',provider:'gemini',model:'synthetic',fallback:false};}};
+ const catalog:any=await processTelegramResponses(deps,{...request,mode:'catalog',messages:[]});assert.deepEqual(catalog.specialists.map((s:any)=>s.id),active.map(s=>s.id));assert.equal(f.calls.length,0);
+ const draft:any=await processTelegramResponses(deps,{...request,mode:'draft',primaryRole:'presupuestos',supportRoles:['obra_17']});assert.ok(draft.text);assert.match(f.calls[0].system,/Prompt maestro existente presupuestos/);assert.match(f.calls[0].system,/Prompt maestro existente obra_17/);
+ await assert.rejects(processTelegramResponses(deps,{...request,mode:'draft',primaryRole:'inactivo',supportRoles:[]}),/invalid_response_request/);
+});
+

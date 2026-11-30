@@ -1,11 +1,13 @@
 import test from'node:test';import assert from'node:assert/strict';import{readFile}from'node:fs/promises';import{JSDOM}from'jsdom';
 const html=await readFile(new URL('../public/telegram-inbox.html',import.meta.url),'utf8'),script=await readFile(new URL('../public/telegram-inbox.js',import.meta.url),'utf8');
 const tick=()=>new Promise(r=>setTimeout(r,15));
-async function fixture(){let revision=1,poll;const calls=[],issue={id:'one',topic:'Consulta',group_id:'group',group_title:'Obra <script>',group_type:'obra',priority:'pendiente',state:'draft',revision:1,needs_response:true,responsible_id:'person',responsible_name:'PMC',source_excerpt:'¿Podéis revisar?',draft:'Texto guardado',primary_role:'pmc',support_roles:[],age_seconds:90000};
+async function fixture(missingDraft=false){let revision=1,poll;const calls=[],issue={id:'one',topic:'Consulta',group_id:'group',group_title:'Obra <script>',group_type:'obra',priority:'pendiente',state:missingDraft?'open':'draft',revision:1,needs_response:true,responsible_id:'person',responsible_name:'PMC',source_excerpt:'¿Podéis revisar?',draft:missingDraft?null:'Texto guardado',primary_role:'pmc',support_roles:[],age_seconds:90000};
  const dom=new JSDOM(html,{url:'https://ceo.grupolyn.com/telegram-inbox.html',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  w.HTMLElement.prototype.scrollIntoView=()=>{};w.setInterval=fn=>{poll=fn;};
  w.fetch=async(url,init)=>{const body=JSON.parse(init.body);calls.push(body);let value;
-  if(body.operation==='groups')value=[{id:'group',title:'Obra <script>',type:'obra'}];
+  if(body.operation==='specialists')value={specialists:[{id:'pmc',name:'PMC existente'},{id:'presupuestos',name:'Presupuestos'},{id:'general',name:'General'}]};
+  else if(body.operation==='draft'){issue.state='draft';issue.draft='Borrador preparado para revisión';revision++;value={};}
+  else if(body.operation==='groups')value=[{id:'group',title:'Obra <script>',type:'obra'}];
   else if(body.operation==='workspace')value={issues:[{...issue,revision}],people:[{person_id:'person',person_name:'PMC',group_id:'group',responsible_role:'pmc'}],projects:[{id:'work',nombre:'Obra uno'}],total:1,policyReady:false};
   else value={};return{ok:true,json:async()=>value};};
  w.eval('(async()=>{'+script+'})()');await tick();return{dom,calls,poll:()=>poll(),change:()=>revision++};}
@@ -22,3 +24,5 @@ test('batch needs individual review and final confirmation, carries the exact re
  d.getElementById('review').click();assert.equal(d.getElementById('confirmation').hidden,false);assert.ok(!f.calls.some(c=>c.operation==='approve'));d.querySelector('#confirmation button').click();await tick();
  assert.deepEqual(f.calls.find(c=>c.operation==='approve').data,{reviewed:true,items:[{id:'one',revision:1,closeAfterSend:false}]});
  }finally{f.dom.window.close();}});
+
+test('CEO entry prepares missing suggestions with the configured specialist catalog without approving a send',async()=>{const f=await fixture(true);try{await tick();const d=f.dom.window.document;assert.equal(f.calls.filter(c=>c.operation==='draft').length,1);assert.equal(d.querySelector('textarea').value,'Borrador preparado para revisión');assert.ok(d.querySelector('#specialist option[value=presupuestos]'));assert.equal(f.calls.some(c=>c.operation==='approve'),false);}finally{f.dom.window.close();}});
