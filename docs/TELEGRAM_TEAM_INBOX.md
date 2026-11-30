@@ -14,6 +14,8 @@ En Club LYN → Telegram → Respuestas, cada usuario de equipo ve los grupos au
 
 Una respuesta humana posterior del equipo cierra determinísticamente los asuntos anteriores. Una nueva consulta posterior queda pendiente. Cambiar la conversación invalida borradores y aprobaciones que aún no se hayan enviado. Las notificaciones urgentes se dirigen al responsable y el contador se consulta también en Superagente.
 
+Ambas bandejas preparan al abrir los borradores pendientes de la página cuando la preparación del grupo está activa; no los aprueban. Los selectores principal y de apoyo consultan el registro activo del Superagente, incluidos General, Presupuestos y sus especialistas configurados. No se copian sus prompts a Club ni se impone una lista paralela de especialistas. Las ediciones vuelven a comprobar el registro activo.
+
 ## Reglas de Product
 
 No se encontró aprobado el documento definitivo de Alex ni los criterios de urgencia en los requisitos revisados. Dirección puede registrar una versión con instrucciones, frases de evidencia, reparto PMC/interiorista y referencia de aprobación. No se instala ninguna política aprobada por defecto. Sin ella, las solicitudes quedan pendientes de revisión humana. Un resultado urgente exige evidencia de una regla registrada y clasificación coherente; el operador puede revisar su prioridad.

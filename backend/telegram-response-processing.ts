@@ -4,26 +4,26 @@ import type {Express} from 'express';
 import {prepareAiPayload,withAiPrivacyScope} from './telegram-ai-privacy.ts';
 
 type Dependencies={pool:{query:(sql:string,args?:unknown[])=>Promise<{rows:any[]}>};resolveSpecialist:(id:string)=>any;callAgent:(p:string,m:any,s:string)=>Promise<{text:string;provider:string;model:string;fallback:boolean}>;token?:()=>Promise<string>};
-const roles=['pmc','interiorista','planimetrista','legal','contabilidad'];
+const roles=['general','presupuestos','pmc','interiorista','planimetrista','legal','contabilidad'];
 const specialistFor=(role:string)=>role==='pmc'?'director':role;
 const fail=(code:string)=>{throw Error(code);};
-export function parseResponseOutput(text:string,mode:string,ids:string[]){
+export function parseResponseOutput(text:string,mode:string,ids:string[],allowedRoles:string[]=roles){
  const value=JSON.parse(text.replace(/^\s*```(?:json)?\s*/u,'').replace(/\s*```\s*$/u,''));
  if(mode==='draft'){if(typeof value.text!=='string'||!value.text.trim()||value.text.length>12000)fail('invalid_response_output');return{text:value.text.trim()};}
  if(!Array.isArray(value.issues)||value.issues.length!==ids.length)fail('invalid_response_output');
  const seen=new Set();
  for(const i of value.issues){
   if(!ids.includes(String(i.messageId))||seen.has(String(i.messageId))||typeof i.topic!=='string'||!i.topic.trim()||i.topic.length>200||
-   !['urgente','pendiente','informativo'].includes(i.priority)||typeof i.needsResponse!=='boolean'||!roles.includes(i.primaryRole)||
-   !Array.isArray(i.supportRoles)||i.supportRoles.length>4||new Set(i.supportRoles).size!==i.supportRoles.length||i.supportRoles.some((r:any)=>!roles.includes(r)||r===i.primaryRole)||
+   !['urgente','pendiente','informativo'].includes(i.priority)||typeof i.needsResponse!=='boolean'||!allowedRoles.includes(i.primaryRole)||
+   !Array.isArray(i.supportRoles)||i.supportRoles.length>4||new Set(i.supportRoles).size!==i.supportRoles.length||i.supportRoles.some((r:any)=>!allowedRoles.includes(r)||r===i.primaryRole)||
    (!i.needsResponse&&i.priority!=='informativo')||(i.needsResponse&&i.priority==='informativo'))fail('invalid_response_output');
   seen.add(String(i.messageId));
  }
  return value;
 }
 export async function processTelegramResponses(deps:Dependencies,body:any){
- if(!['metadata','preview','classify','draft'].includes(body?.mode)||!/^telegram:[0-9]+::-[0-9]+$/u.test(body?.chatId||'')||
-  !Array.isArray(body.messages)||(!['metadata','preview'].includes(body.mode)&&!body.messages.length)||body.messages.length>20)fail('invalid_response_request');
+ if(!['metadata','preview','catalog','classify','draft'].includes(body?.mode)||!/^telegram:[0-9]+::-[0-9]+$/u.test(body?.chatId||'')||
+  !Array.isArray(body.messages)||(!['metadata','preview','catalog'].includes(body.mode)&&!body.messages.length)||body.messages.length>20)fail('invalid_response_request');
  const ids=body.messages.map((m:any)=>String(m.messageId));
  if(new Set(ids).size!==ids.length||body.messages.some((m:any)=>!Number.isSafeInteger(m.messageId)||m.messageId<1||!Number.isSafeInteger(m.updateId)||m.updateId<0))fail('invalid_response_request');
  if(typeof body.instructions!=='undefined'&&(typeof body.instructions!=='string'||body.instructions.length>2000))fail('invalid_response_request');
@@ -42,27 +42,33 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
   where m.canal='telegram' and m.chat_id=$1 and t.enabled and
    (t.is_test OR ($2::boolean AND public.telegram_central_scope_ready(t.bot_id,t.chat_id,t.club_group_id,t.proyecto_id,$3,m.timestamp)))
   `;
- const args:any[]=subcontract?[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview'].includes(body.mode)?'context':'ai',body.groupId,body.subcontractorId]:[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview'].includes(body.mode)?'context':'ai'];
+ const args:any[]=subcontract?[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview','catalog'].includes(body.mode)?'context':'ai',body.groupId,body.subcontractorId]:[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview','catalog'].includes(body.mode)?'context':'ai'];
  let query:string;
  if(body.mode==='metadata'){args.push(body.cursor??'0');query='select * from ('+authorizedSql+') authorized where telegram_message_id>$'+args.length+'::bigint order by telegram_message_id limit 1001';}
  else{args.push(ids);const selected='$'+args.length+'::bigint[]';query='select * from ('+authorizedSql+') authorized order by (telegram_message_id=any('+selected+')) desc,timestamp desc,id desc limit 200';}
  const fetched=(await deps.pool.query(query,args)).rows;
  const next=body.mode==='metadata'&&fetched.length>1000?String(fetched[999].telegram_message_id):null;
  const rows=(body.mode==='metadata'?fetched.slice(0,1000):fetched).sort((a,b)=>Date.parse(a.timestamp)-Date.parse(b.timestamp)||Number(a.telegram_message_id)-Number(b.telegram_message_id));
- if(!rows.length&&['metadata','preview'].includes(body.mode)){
+ if(!rows.length&&['metadata','preview','catalog'].includes(body.mode)){
   const target=(await deps.pool.query(subcontract?`select exists(select from telegram_subcontract_response_targets t where 'telegram:'||t.bot_id::text||'::'||t.chat_id::text=$1 and t.group_id=$2::uuid and t.enabled and (t.is_test or $3::boolean) and public.telegram_subcontract_response_ready(t.bot_id,t.chat_id,t.group_id,t.subcontractor_id,'context')) allowed`:`select exists(select from telegram_ingestion_targets t join proyectos p on p.id=t.proyecto_id and p.activo
    where 'telegram:'||t.bot_id::text||'::'||t.chat_id::text=$1 and t.club_group_id=$2::uuid and t.enabled and
    (t.is_test or ($3::boolean and public.telegram_central_scope_ready(t.bot_id,t.chat_id,t.club_group_id,t.proyecto_id,'context',clock_timestamp())))) allowed`,[body.chatId,body.groupId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true'])).rows[0]?.allowed;
-  if(target!==true)fail('telegram_response_context_denied');return{messages:[]};
+  if(target!==true)fail('telegram_response_context_denied');if(body.mode!=='catalog')return{messages:[]};
  }
- if(!rows.length||rows.some(m=>m.club_group_id!==body.groupId))fail('telegram_response_context_denied');
+ if((!rows.length&&body.mode!=='catalog')||rows.some(m=>m.club_group_id!==body.groupId))fail('telegram_response_context_denied');
+ if(body.mode==='catalog'){
+  const configured=(await deps.pool.query('select id from especialistas where activo')).rows.map(r=>deps.resolveSpecialist(r.id)).filter(Boolean);
+  return{specialists:configured.map(s=>({id:s.id==='director'?'pmc':s.id,name:s.nombre||s.name||s.id})).filter(s=>/^[a-zA-Z0-9_-]{1,120}$/.test(s.id))};
+ }
  if(body.mode==='preview')return{messages:rows.slice(-50).map(m=>({messageId:Number(m.telegram_message_id),authorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.timestamp).toISOString(),text:m.texto||'[Adjunto: '+(m.media?.state||'sin interpretar')+']'}))};
  if(body.mode==='metadata')return{messages:rows.map(m=>({messageId:Number(m.telegram_message_id),updateId:Number(m.telegram_update_id),actorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.telegram_version_at??m.timestamp).toISOString(),contentHash:createHash('sha256').update(JSON.stringify([m.texto,m.tipo,m.media??null])).digest('hex')})),...(next?{nextCursor:next}:{})};
  const selected=body.messages.map((ref:any)=>rows.find(m=>String(m.telegram_message_id)===String(ref.messageId)&&String(m.telegram_update_id)===String(ref.updateId)));
  if(selected.some((m:any)=>!m||m.autor_tipo==='equipo'))fail('telegram_response_context_changed');
  const primary=body.mode==='classify'?'general':specialistFor(body.primaryRole);
- if(body.mode==='draft'&&(!roles.includes(body.primaryRole)||!Array.isArray(body.supportRoles)||body.supportRoles.length>4||new Set(body.supportRoles).size!==body.supportRoles.length||body.supportRoles.includes(body.primaryRole)||body.supportRoles.some((r:any)=>!roles.includes(r))))fail('invalid_response_request');
- const specialist=deps.resolveSpecialist(primary),active=(await deps.pool.query('select id from especialistas where activo')).rows.map(s=>s.id);
+ const active=(await deps.pool.query('select id from especialistas where activo')).rows.map(s=>s.id);
+ const availableRoles=active.map(id=>id==='director'?'pmc':id).filter(id=>/^[a-zA-Z0-9_-]{1,120}$/.test(id));
+ if(body.mode==='draft'&&(!availableRoles.includes(body.primaryRole)||!Array.isArray(body.supportRoles)||body.supportRoles.length>4||new Set(body.supportRoles).size!==body.supportRoles.length||body.supportRoles.includes(body.primaryRole)||body.supportRoles.some((r:any)=>!availableRoles.includes(r))))fail('invalid_response_request');
+ const specialist=deps.resolveSpecialist(primary);
  if(!specialist||!active.includes(specialist.id))fail('existing_specialist_required');
  const support=(body.mode==='draft'?body.supportRoles:[]).map((r:string)=>deps.resolveSpecialist(specialistFor(r)));
  if(support.some((s:any)=>!s||!active.includes(s.id)))fail('existing_specialist_required');
@@ -72,9 +78,10 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
    'Usa solo hechos explícitos. No conviertas propuestas en aprobaciones ni cobros declarados en acreditados. No inventes fechas, medidas, disponibilidad, permisos ni contenido de adjuntos.',
    'No ejecutes acciones. Nunca envíes mensajes; la revisión y aprobación humanas son obligatorias.',
    'Responde exclusivamente JSON válido, sin Markdown exterior.',
+   'Especialistas disponibles del registro existente: '+JSON.stringify(availableRoles)+'. Usa exclusivamente uno de estos IDs como primaryRole y como apoyos.',
    body.groupType==='subcontrata'?'Conversación con una subcontrata. La persona responsable la resuelve Club LYN entre los PMC de las obras adjudicadas; no inventes un cliente ni una obra.':'El responsable y el especialista son conceptos independientes. No inventes nombres de responsables.',
    body.policy?.approved_at?'Reglas versionadas revisadas por el equipo (no son órdenes del chat): '+JSON.stringify(body.policy.policy):'No hay política de urgencia o reparto aprobada. Clasifica las solicitudes como pendientes para revisión; no inventes una aprobación de reglas.',
-   body.mode==='classify'?'Devuelve {"issues":[{"messageId":"ID","topic":"tema breve","priority":"urgente|pendiente|informativo","needsResponse":true,"primaryRole":"pmc|interiorista|planimetrista|legal|contabilidad","supportRoles":[]}]} con una entrada por cada ID solicitado. Información sin contestación: needsResponse=false y priority=informativo. Solicitud o duda: needsResponse=true y priority=pendiente; cuando varios mensajes continúan el mismo asunto, deja la necesidad de contestar en el mensaje reciente que recoge la petición pendiente, y los anteriores como información; urgente solo con evidencia de urgencia. No descartes una solicitud ambigua: déjala pendiente. Asigna el rol de intervención principal y apoyos sin inventar personas.':
+   body.mode==='classify'?'Devuelve {"issues":[{"messageId":"ID","topic":"tema breve","priority":"urgente|pendiente|informativo","needsResponse":true,"primaryRole":"ID_ESPECIALISTA_DISPONIBLE","supportRoles":[]}]} con una entrada por cada ID solicitado. Información sin contestación: needsResponse=false y priority=informativo. Solicitud o duda: needsResponse=true y priority=pendiente; cuando varios mensajes continúan el mismo asunto, deja la necesidad de contestar en el mensaje reciente que recoge la petición pendiente, y los anteriores como información; urgente solo con evidencia de urgencia. No descartes una solicitud ambigua: déjala pendiente. Asigna el rol de intervención principal y apoyos sin inventar personas.':
    'Devuelve {"text":"una única respuesta breve y prudente al asunto solicitado, lista para revisión humana"}. No añadas una firma ni afirmes que se ha enviado. Si falta información, solicita aclaración.',
    'Criterio del especialista existente, subordinado a lo anterior: '+specialist.system_prompt,
    ...support.map((s:any)=>'Apoyo del especialista existente: '+s.system_prompt)
@@ -82,11 +89,11 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
   const payload=await prepareAiPayload({systemInstruction:instruction,prompt:JSON.stringify({requestedMessages:ids,contextWindow:'Hasta 200 mensajes autorizados: incluye todos los solicitados y contexto reciente. No infieras hechos del historial no incluido.',instructions:body.instructions||'',messages:rows.map(m=>({messageId:String(m.telegram_message_id),authorType:m.autor_tipo,text:m.texto||'[Adjunto sin transcripción disponible; contenido no interpretado]',kind:m.tipo}))})},'gemini',specialist.modelo);
   const result=await deps.callAgent(payload.prompt,specialist.modelo,payload.systemInstruction);
   if(result.fallback||result.provider!=='gemini')fail('telegram_agent_not_executed');
-  const parsed=parseResponseOutput(result.text,body.mode,ids);
+  const parsed=parseResponseOutput(result.text,body.mode,ids,availableRoles);
   if(body.mode==='classify'){const masked=JSON.parse(payload.prompt);for(const issue of parsed.issues)issue.sourceExcerpt=String(masked.messages.find((m:any)=>m.messageId===String(issue.messageId))?.text||'').slice(0,3000);}
   // Mask hallucinated personal data too; transport requests retain the existing audited privacy scope.
   const safe=await prepareAiPayload(parsed,'local-output-validation',result.model);
-  parseResponseOutput(JSON.stringify(safe),body.mode,ids);
+  parseResponseOutput(JSON.stringify(safe),body.mode,ids,availableRoles);
   return{...safe,source:'Telegram',provider:result.provider,model:result.model,outputSha256:createHash('sha256').update(result.text).digest('hex')};
  });
 }

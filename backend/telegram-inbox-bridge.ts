@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import type {Express,Request} from 'express';
 type Dependencies={pool:{query:(sql:string,args:unknown[])=>Promise<{rows:any[]}>};readSession:(req:Request)=>{id?:number}|null;token?:()=>Promise<string>;fetchImpl?:typeof fetch};
-const operations=new Set(['workspace','groups','notifications','detail','policy','policy_save','classify','draft','edit','decision','approve','assign','close','not_mine']);
+const operations=new Set(['specialists','workspace','groups','notifications','detail','policy','policy_save','classify','draft','edit','decision','approve','assign','close','not_mine']);
 export function registerTelegramInboxBridge(app:Express,deps:Dependencies){
  let active=0;
  app.post('/api/telegram/inbox',async(req,res)=>{
