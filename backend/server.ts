@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import {registerTelegramContextRoutes} from './telegram-context.ts';
+import {registerTelegramInboxBridge} from './telegram-inbox-bridge.ts';
 import {registerTelegramResponseProcessing} from './telegram-response-processing.ts';
 import {createTelegramContextAccess,isTelegramContextRoute} from './telegram-access.ts';
 import {isReceivableWhatsAppJid,associateDirectClient} from './whatsapp-reception.ts';
@@ -248,6 +249,7 @@ const activationLimiter = rateLimit({ windowMs: 15 * 60_000, max: 12, standardHe
 const ceoLoginLimiter = rateLimit({ windowMs: 15 * 60_000, max: 10, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Demasiados intentos de inicio de sesión. Espera unos minutos e inténtalo nuevamente.' } });
 registerTelegramResponseProcessing(app,{pool,resolveSpecialist,callAgent:(prompt,model,system)=>callGeminiWithPromptResult(prompt,model,system)});
+registerTelegramInboxBridge(app,{pool,readSession:readCeoSession});
 app.use('/api', limiter, requireApiAccess);
 
 const server = createServer(app);

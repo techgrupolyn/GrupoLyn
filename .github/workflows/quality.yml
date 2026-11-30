@@ -54,7 +54,7 @@ jobs:
       - run: npm test
         working-directory: backend
       - name: Telegram context and privacy regressions
-        run: node node_modules/tsx/dist/cli.mjs --test --test-reporter=tap telegram-response-processing.test.ts telegram-context.test.ts telegram-production-routes.test.ts telegram-context-transport-evidence.test.ts telegram-routes.test.ts telegram-transport.test.ts telegram-access.test.ts telegram-privacy-readiness.test.ts whatsapp-reception.test.ts telegram-privacy-regression.test.ts telegram-privacy-corpus.test.ts telegram-privacy-transport-corpus.test.ts
+        run: node node_modules/tsx/dist/cli.mjs --test --test-reporter=tap telegram-inbox-bridge.test.ts telegram-response-processing.test.ts telegram-context.test.ts telegram-production-routes.test.ts telegram-context-transport-evidence.test.ts telegram-routes.test.ts telegram-transport.test.ts telegram-access.test.ts telegram-privacy-readiness.test.ts whatsapp-reception.test.ts telegram-privacy-regression.test.ts telegram-privacy-corpus.test.ts telegram-privacy-transport-corpus.test.ts
         working-directory: backend
       - run: npm audit --omit=dev
         working-directory: backend
@@ -76,10 +76,10 @@ jobs:
       - run: npm run build
         working-directory: frontend
       - name: Telegram context UI regressions
-        run: node --test tests/telegram-context-ui.test.mjs
+        run: node --test tests/telegram-context-ui.test.mjs tests/telegram-inbox-ui.test.mjs
         working-directory: frontend
       - name: Verify Telegram page survives production packaging
-        run: node -e "const f=require('node:fs');if(!f.readFileSync('public/telegram-context.html').equals(f.readFileSync('dist/telegram-context.html')))throw Error('Telegram HTML missing from build')"
+        run: node -e "const f=require('node:fs');for(const p of ['telegram-context.html','telegram-inbox.html','telegram-inbox.js','telegram-urgent.js'])if(!f.readFileSync('public/'+p).equals(f.readFileSync('dist/'+p)))throw Error('Telegram asset missing from build '+p)"
         working-directory: frontend
       - run: npm audit --omit=dev
         working-directory: frontend

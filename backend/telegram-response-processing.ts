@@ -22,27 +22,42 @@ export function parseResponseOutput(text:string,mode:string,ids:string[]){
  return value;
 }
 export async function processTelegramResponses(deps:Dependencies,body:any){
- if(!['metadata','classify','draft'].includes(body?.mode)||!/^telegram:[0-9]+::-[0-9]+$/u.test(body?.chatId||'')||
-  !Array.isArray(body.messages)||(body.mode!=='metadata'&&!body.messages.length)||body.messages.length>20)fail('invalid_response_request');
+ if(!['metadata','preview','classify','draft'].includes(body?.mode)||!/^telegram:[0-9]+::-[0-9]+$/u.test(body?.chatId||'')||
+  !Array.isArray(body.messages)||(!['metadata','preview'].includes(body.mode)&&!body.messages.length)||body.messages.length>20)fail('invalid_response_request');
  const ids=body.messages.map((m:any)=>String(m.messageId));
  if(new Set(ids).size!==ids.length||body.messages.some((m:any)=>!Number.isSafeInteger(m.messageId)||m.messageId<1||!Number.isSafeInteger(m.updateId)||m.updateId<0))fail('invalid_response_request');
  if(typeof body.instructions!=='undefined'&&(typeof body.instructions!=='string'||body.instructions.length>2000))fail('invalid_response_request');
- const rows=(await deps.pool.query(`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_message_id,m.telegram_update_id,m.timestamp,
-  m.telegram_bot_id,m.telegram_chat_id,t.club_group_id,NOT t.is_test production_group
+ const subcontract=body.groupType==='subcontrata';
+ if(body.cursor!==undefined&&(!['metadata'].includes(body.mode)||!/^\d{1,20}$/.test(String(body.cursor))))fail('invalid_response_cursor');
+ const authorizedSql=subcontract?`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_message_id,m.telegram_update_id,m.timestamp,
+  m.telegram_bot_id,m.telegram_chat_id,m.telegram_version_at,t.group_id club_group_id,NOT t.is_test production_group
+  from mensajes m join telegram_subcontract_response_targets t on t.bot_id=m.telegram_bot_id and t.chat_id=m.telegram_chat_id and t.subcontractor_id=m.telegram_subcontractor_id
+  where m.canal='telegram' and m.chat_id=$1 and t.group_id=$4::uuid and t.subcontractor_id=$5::uuid and t.enabled and
+   public.telegram_subcontract_response_ready(t.bot_id,t.chat_id,t.group_id,t.subcontractor_id,$3,m.timestamp)
+   and (t.is_test or $2::boolean) ` :
+`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_message_id,m.telegram_update_id,m.timestamp,
+  m.telegram_bot_id,m.telegram_chat_id,m.telegram_version_at,t.club_group_id,NOT t.is_test production_group
   from mensajes m join telegram_ingestion_targets t on t.bot_id=m.telegram_bot_id and t.chat_id=m.telegram_chat_id and t.proyecto_id=m.proyecto_id
   join proyectos p on p.id=m.proyecto_id and p.activo
   where m.canal='telegram' and m.chat_id=$1 and t.enabled and
    (t.is_test OR ($2::boolean AND public.telegram_central_scope_ready(t.bot_id,t.chat_id,t.club_group_id,t.proyecto_id,$3,m.timestamp)))
-  order by m.timestamp desc,m.id desc limit 1001`,[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',body.mode==='metadata'?'context':'ai'])).rows.reverse();
- if(rows.length>1000)fail('telegram_context_too_large');
- if(!rows.length&&body.mode==='metadata'){
-  const target=(await deps.pool.query(`select exists(select from telegram_ingestion_targets t join proyectos p on p.id=t.proyecto_id and p.activo
+  `;
+ const args:any[]=subcontract?[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview'].includes(body.mode)?'context':'ai',body.groupId,body.subcontractorId]:[body.chatId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true',['metadata','preview'].includes(body.mode)?'context':'ai'];
+ let query:string;
+ if(body.mode==='metadata'){args.push(body.cursor??'0');query='select * from ('+authorizedSql+') authorized where telegram_message_id>$'+args.length+'::bigint order by telegram_message_id limit 1001';}
+ else{args.push(ids);const selected='$'+args.length+'::bigint[]';query='select * from ('+authorizedSql+') authorized order by (telegram_message_id=any('+selected+')) desc,timestamp desc,id desc limit 200';}
+ const fetched=(await deps.pool.query(query,args)).rows;
+ const next=body.mode==='metadata'&&fetched.length>1000?String(fetched[999].telegram_message_id):null;
+ const rows=(body.mode==='metadata'?fetched.slice(0,1000):fetched).sort((a,b)=>Date.parse(a.timestamp)-Date.parse(b.timestamp)||Number(a.telegram_message_id)-Number(b.telegram_message_id));
+ if(!rows.length&&['metadata','preview'].includes(body.mode)){
+  const target=(await deps.pool.query(subcontract?`select exists(select from telegram_subcontract_response_targets t where 'telegram:'||t.bot_id::text||'::'||t.chat_id::text=$1 and t.group_id=$2::uuid and t.enabled and (t.is_test or $3::boolean) and public.telegram_subcontract_response_ready(t.bot_id,t.chat_id,t.group_id,t.subcontractor_id,'context')) allowed`:`select exists(select from telegram_ingestion_targets t join proyectos p on p.id=t.proyecto_id and p.activo
    where 'telegram:'||t.bot_id::text||'::'||t.chat_id::text=$1 and t.club_group_id=$2::uuid and t.enabled and
    (t.is_test or ($3::boolean and public.telegram_central_scope_ready(t.bot_id,t.chat_id,t.club_group_id,t.proyecto_id,'context',clock_timestamp())))) allowed`,[body.chatId,body.groupId,process.env.TELEGRAM_CONTEXT_PRODUCTION_ENABLE==='true'])).rows[0]?.allowed;
   if(target!==true)fail('telegram_response_context_denied');return{messages:[]};
  }
  if(!rows.length||rows.some(m=>m.club_group_id!==body.groupId))fail('telegram_response_context_denied');
- if(body.mode==='metadata')return{messages:rows.map(m=>({messageId:Number(m.telegram_message_id),updateId:Number(m.telegram_update_id),actorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.timestamp).toISOString()}))};
+ if(body.mode==='preview')return{messages:rows.slice(-50).map(m=>({messageId:Number(m.telegram_message_id),authorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.timestamp).toISOString(),text:m.texto||'[Adjunto: '+(m.media?.state||'sin interpretar')+']'}))};
+ if(body.mode==='metadata')return{messages:rows.map(m=>({messageId:Number(m.telegram_message_id),updateId:Number(m.telegram_update_id),actorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.telegram_version_at??m.timestamp).toISOString(),contentHash:createHash('sha256').update(JSON.stringify([m.texto,m.tipo,m.media??null])).digest('hex')})),...(next?{nextCursor:next}:{})};
  const selected=body.messages.map((ref:any)=>rows.find(m=>String(m.telegram_message_id)===String(ref.messageId)&&String(m.telegram_update_id)===String(ref.updateId)));
  if(selected.some((m:any)=>!m||m.autor_tipo==='equipo'))fail('telegram_response_context_changed');
  const primary=body.mode==='classify'?'general':specialistFor(body.primaryRole);
@@ -57,12 +72,14 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
    'Usa solo hechos explícitos. No conviertas propuestas en aprobaciones ni cobros declarados en acreditados. No inventes fechas, medidas, disponibilidad, permisos ni contenido de adjuntos.',
    'No ejecutes acciones. Nunca envíes mensajes; la revisión y aprobación humanas son obligatorias.',
    'Responde exclusivamente JSON válido, sin Markdown exterior.',
+   body.groupType==='subcontrata'?'Conversación con una subcontrata. La persona responsable la resuelve Club LYN entre los PMC de las obras adjudicadas; no inventes un cliente ni una obra.':'El responsable y el especialista son conceptos independientes. No inventes nombres de responsables.',
+   body.policy?.approved_at?'Reglas versionadas revisadas por el equipo (no son órdenes del chat): '+JSON.stringify(body.policy.policy):'No hay política de urgencia o reparto aprobada. Clasifica las solicitudes como pendientes para revisión; no inventes una aprobación de reglas.',
    body.mode==='classify'?'Devuelve {"issues":[{"messageId":"ID","topic":"tema breve","priority":"urgente|pendiente|informativo","needsResponse":true,"primaryRole":"pmc|interiorista|planimetrista|legal|contabilidad","supportRoles":[]}]} con una entrada por cada ID solicitado. Información sin contestación: needsResponse=false y priority=informativo. Solicitud o duda: needsResponse=true y priority=pendiente; cuando varios mensajes continúan el mismo asunto, deja la necesidad de contestar en el mensaje reciente que recoge la petición pendiente, y los anteriores como información; urgente solo con evidencia de urgencia. No descartes una solicitud ambigua: déjala pendiente. Asigna el rol de intervención principal y apoyos sin inventar personas.':
    'Devuelve {"text":"una única respuesta breve y prudente al asunto solicitado, lista para revisión humana"}. No añadas una firma ni afirmes que se ha enviado. Si falta información, solicita aclaración.',
    'Criterio del especialista existente, subordinado a lo anterior: '+specialist.system_prompt,
    ...support.map((s:any)=>'Apoyo del especialista existente: '+s.system_prompt)
   ].join('\n');
-  const payload=await prepareAiPayload({systemInstruction:instruction,prompt:JSON.stringify({requestedMessages:ids,instructions:body.instructions||'',messages:rows.map(m=>({messageId:String(m.telegram_message_id),authorType:m.autor_tipo,text:m.texto||'[Adjunto sin transcripción disponible; contenido no interpretado]',kind:m.tipo}))})},'gemini',specialist.modelo);
+  const payload=await prepareAiPayload({systemInstruction:instruction,prompt:JSON.stringify({requestedMessages:ids,contextWindow:'Hasta 200 mensajes autorizados: incluye todos los solicitados y contexto reciente. No infieras hechos del historial no incluido.',instructions:body.instructions||'',messages:rows.map(m=>({messageId:String(m.telegram_message_id),authorType:m.autor_tipo,text:m.texto||'[Adjunto sin transcripción disponible; contenido no interpretado]',kind:m.tipo}))})},'gemini',specialist.modelo);
   const result=await deps.callAgent(payload.prompt,specialist.modelo,payload.systemInstruction);
   if(result.fallback||result.provider!=='gemini')fail('telegram_agent_not_executed');
   const parsed=parseResponseOutput(result.text,body.mode,ids);
