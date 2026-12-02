@@ -141,7 +141,8 @@ export async function askProtocolAgent(query: ProtocolQuery, dependencies: Proto
     await dependencies.save(log);
     return buildResult(log);
   }
-  const restrictedFiles = query.mayReadRestricted && dependencies.loadRestrictedFiles ? await dependencies.loadRestrictedFiles() : [];
+  const requestsRestrictedInformation = restrictedInformationRequest(masked);
+  const restrictedFiles = requestsRestrictedInformation && query.mayReadRestricted && dependencies.loadRestrictedFiles ? await dependencies.loadRestrictedFiles() : [];
   const restricted = restrictedProtocolExcerpt(query.question.trim(), restrictedFiles);
   if (restricted) {
     const { file, section, quote } = restricted;
@@ -151,7 +152,7 @@ export async function askProtocolAgent(query: ProtocolQuery, dependencies: Proto
     await dependencies.save(log);
     return { id, answer, classification: log.classification, sources: [source], derivationRole: null, derivationPerson: null, contradiction: null, validation: log.validation, corpusVersionId: corpus.id };
   }
-  if (restrictedInformationRequest(masked)) {
+  if (requestsRestrictedInformation) {
     const answer = query.mayReadRestricted
       ? 'No encuentro un extracto inequívoco en los documentos privados. Consulta el archivo original con Dirección antes de tomar una decisión.'
       : 'No tienes acceso a cifras o notas privadas desde este agente. Consulta con Dirección.';
