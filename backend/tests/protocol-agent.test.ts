@@ -111,6 +111,23 @@ describe('agente de protocolos', () => {
     }
   });
 
+  it('responde quién revisa el presupuesto desde el protocolo general, no desde un extracto privado incidental', async () => {
+    const services = { ...dependencies([modelAnswer]), loadRestrictedFiles: vi.fn(async () => [{
+      id: 'documento-restringido', name: 'Notas de compras', mimeType: 'text/plain',
+      audience: 'restricted' as const, modifiedTime: '2026-11-11T00:00:00Z', revision: 'rev-1', warnings: [],
+      sections: [{ ref: 'página 1', text: 'Compras revisa el suministro antes del presupuesto definitivo.' }],
+    }]) };
+    const result = await askProtocolAgent({
+      userId: 1, role: 'admin', mayReadRestricted: true,
+      question: '¿Quién revisa el presupuesto?', channel: 'club_lyn',
+    }, services);
+    expect(result.classification).toBe('resuelta');
+    expect(result.answer).toContain('El PMC revisa el presupuesto');
+    expect(result.sources.map(source => source.name)).toEqual(['Control de presupuestos']);
+    expect(services.loadRestrictedFiles).not.toHaveBeenCalled();
+    expect(services.generate).toHaveBeenCalledOnce();
+  });
+
   it('rechaza generar un prompt directamente con documentos restringidos', () => {
     const privateCorpus = createProtocolCorpus([...corpus.files, {
       id: 'secreto', name: 'Cotizador', mimeType: 'text/plain', audience: 'restricted',
