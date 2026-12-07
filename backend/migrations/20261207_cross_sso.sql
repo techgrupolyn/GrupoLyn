@@ -21,3 +21,17 @@ alter table cross_sso.control enable row level security;
 alter table cross_sso.codes enable row level security;
 alter table cross_sso.audit enable row level security;
 alter table cross_sso.rate_events enable row level security;
+
+-- Enroll the existing backend DB login in this role at deployment. The OS
+-- service user is not assumed to be the PostgreSQL login or the schema owner.
+DO $$BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='agent_cross_sso_worker') THEN CREATE ROLE agent_cross_sso_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;END IF;END$$;
+GRANT USAGE ON SCHEMA cross_sso TO agent_cross_sso_worker;
+GRANT SELECT ON cross_sso.control TO agent_cross_sso_worker;
+GRANT SELECT,INSERT,UPDATE ON cross_sso.codes TO agent_cross_sso_worker;
+GRANT INSERT ON cross_sso.audit TO agent_cross_sso_worker;
+GRANT USAGE,SELECT ON SEQUENCE cross_sso.audit_id_seq TO agent_cross_sso_worker;
+GRANT SELECT,INSERT,DELETE ON cross_sso.rate_events TO agent_cross_sso_worker;
+CREATE POLICY agent_cross_sso_control ON cross_sso.control FOR SELECT TO agent_cross_sso_worker USING(system='superagente');
+CREATE POLICY agent_cross_sso_codes ON cross_sso.codes FOR ALL TO agent_cross_sso_worker USING(issuer='superagente' AND audience='clublyn') WITH CHECK(issuer='superagente' AND audience='clublyn');
+CREATE POLICY agent_cross_sso_audit ON cross_sso.audit FOR INSERT TO agent_cross_sso_worker WITH CHECK(issuer='superagente' AND audience='clublyn');
+CREATE POLICY agent_cross_sso_rates ON cross_sso.rate_events FOR ALL TO agent_cross_sso_worker USING(key LIKE 'superagente:%') WITH CHECK(key LIKE 'superagente:%');

@@ -72,7 +72,7 @@ Después de preparar credenciales y esquema, el operador puede instalar el perfi
 
 ### Superagente
 
-1. Respaldar la versión activa y aplicar las migraciones de auditoría de presupuesto y `cross_sso` de este PR. `ensureProtocolSchema` incluye las columnas nuevas de forma idempotente.
+1. Respaldar la versión activa y aplicar las migraciones de auditoría de presupuesto y `cross_sso` de este PR. Dar al login PostgreSQL realmente utilizado por el backend la membresía `agent_cross_sso_worker`; no deducirlo del usuario de systemd ni usar una cuenta administradora para ocultar permisos faltantes. `ensureProtocolSchema` incluye las columnas nuevas de forma idempotente.
 2. Configurar `CLUB_BUDGET_API_ORIGIN`, `CLUB_BUDGET_API_ENV` y `CLUB_BUDGET_API_TOKEN`; el navegador nunca recibe el token M2M.
 3. Configurar `PROTOCOL_CLUB_BUDGET_MAX_TOKENS` (20.000 por defecto); el tokenizador del proveedor cuenta únicamente el bloque ya enmascarado, antes de generar. No se truncan proyectos ni se interpreta un error del contador como ausencia de partidas. Mantener `PROTOCOL_CLUB_BUDGET_ENABLED=false` hasta validar origen, contrato, permisos y fuente. No se activa automáticamente por instalar código.
 4. Para acceso cruzado, configurar en ambos servidores `CROSS_SSO_ENV`, orígenes exactos y dos credenciales distintas por dirección. Deben estar activos tanto el flag `CROSS_SSO_ENABLED` como el registro privado `cross_sso.control` correspondiente. No sustituir ni eliminar el acceso PKCE anterior.
