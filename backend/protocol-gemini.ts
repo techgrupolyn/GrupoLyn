@@ -13,7 +13,22 @@ const schema = {
   required: ['clasificacion', 'respuesta', 'fuentes', 'motivo_no_respuesta', 'cargo_derivacion', 'contradiccion', 'area', 'tema'],
 };
 
-export async function callProtocolGemini(system: string, user: string, options: { apiKey?: string; model?: string; fetcher?: typeof fetch } = {}): Promise<{ text: string; model: string; inputTokens: number | null; outputTokens: number | null }> {
+// Count only the already masked project block, not an unredacted source snapshot.
+export async function countBudgetTokens(text:string,signal:AbortSignal,options:{apiKey?:string;model?:string;fetcher?:typeof fetch}={}):Promise<number>{
+  const apiKey=options.apiKey||process.env.GOOGLE_GEMINI_API_KEY?.trim()||process.env.GOOGLE_API_KEY?.trim()||'';
+  const model=(options.model||process.env.PROTOCOL_MODEL?.trim()||process.env.GOOGLE_GEMINI_FLASH_MODEL?.trim()||'gemini-3.6-flash').replace(/^models\//u,'');
+  if(!apiKey||!/^[a-zA-Z0-9_.-]{1,100}$/u.test(model))throw Error('budget-token-counter-unavailable');
+  const response=await(options.fetcher||fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${model}:countTokens`,{
+    method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':apiKey},redirect:'error',
+    body:JSON.stringify({contents:[{role:'user',parts:[{text}]}]}),signal:AbortSignal.any([signal,AbortSignal.timeout(3000)]),
+  });
+  if(!response.ok)throw Error('budget-token-counter-unavailable');
+  const result=await response.json()as{totalTokens?:unknown};
+  if(typeof result.totalTokens!=='number'||!Number.isSafeInteger(result.totalTokens)||result.totalTokens<0)throw Error('budget-token-counter-invalid');
+  return result.totalTokens;
+}
+
+export async function callProtocolGemini(system: string, user: string, options: { apiKey?: string; model?: string; fetcher?: typeof fetch; signal?: AbortSignal; responseSchema?: object } = {}): Promise<{ text: string; model: string; inputTokens: number | null; outputTokens: number | null }> {
   const apiKey = options.apiKey || process.env.GOOGLE_GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || '';
   if (!apiKey) throw new Error('Modelo no disponible');
   const model = options.model || process.env.PROTOCOL_MODEL?.trim() || process.env.GOOGLE_GEMINI_FLASH_MODEL?.trim() || 'gemini-3.6-flash';
@@ -22,8 +37,8 @@ export async function callProtocolGemini(system: string, user: string, options: 
     response = await (options.fetcher || fetch)('https://generativelanguage.googleapis.com/v1beta/interactions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({ model, input: user, system_instruction: system, store: false, generation_config: { temperature: 0, thinking_level: 'low', max_output_tokens: 4096 }, response_format: { type: 'text', mime_type: 'application/json', schema } }),
-      signal: AbortSignal.timeout(60_000),
+      body: JSON.stringify({ model, input: user, system_instruction: system, store: false, generation_config: { temperature: 0, thinking_level: 'low', max_output_tokens: 4096 }, response_format: { type: 'text', mime_type: 'application/json', schema: options.responseSchema || schema } }),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000),
     });
   } catch { throw new Error('Modelo no disponible'); }
   if (!response.ok) throw new Error('Modelo no disponible');

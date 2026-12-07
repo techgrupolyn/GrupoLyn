@@ -1,0 +1,5 @@
+import CrossSsoLink from '../CrossSsoLink';
+export default function BudgetEvidence({budget}){
+ let link=null;try{const u=new URL(budget.link);if(u.origin==='https://club-lyn.grupolyn.com'&&u.pathname==='/presupuestos/consultar'&&/^\?project_id=[a-f0-9-]{36}$/iu.test(u.search))link=u.href;}catch{}
+ return <section aria-label="Evidencia del presupuesto" className="space-y-3 text-sm text-[#BFBFBF]">{budget.project&&<h3 className="font-semibold">{budget.project}</h3>}<ul className="space-y-2">{budget.lines.map(line=><li key={line.linea_id} className={'rounded border border-[#2E2E2E] p-3 '+(line.ampliacion_estado==='pendiente'?'text-gray-500':'')}><p>“{line.descripcion}”</p><p className="mt-1 text-xs">{line.cantidad} {line.unidad} · {line.origen==='base'?'Base vigente':'Ampliación '+line.ampliacion_numero} · {line.ampliacion_estado==='pendiente'?'Pendiente de aprobación':line.ampliacion_estado==='aprobada'?'Aprobada':'Vigente'}</p></li>)}</ul>{budget.footer&&<p className="text-xs">{budget.footer}</p>}{link&&<CrossSsoLink href={link} label="Ver en Club LYN"/>}</section>;
+}

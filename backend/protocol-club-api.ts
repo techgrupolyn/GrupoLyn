@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
+import type { BudgetAgentResult, BudgetOption } from './budget-agent.ts';
 import type { ProtocolAgentResult } from './protocol-agent.ts';
 import { parseWeeklyWindow } from './protocol-weekly.ts';
 
@@ -11,7 +12,8 @@ type Options = {
   enabled: boolean;
   serviceToken: string;
   resolveUser: (externalId: string) => Promise<User | null>;
-  ask: (user: User, question: string, context: Array<{ author: 'user' | 'assistant'; text: string }>) => Promise<ProtocolAgentResult>;
+  ask: (user: User, question: string, context: Array<{ author: 'user' | 'assistant'; text: string }>, selected?: string, conversationId?: string) => Promise<ProtocolAgentResult & { budget?: BudgetAgentResult['budget']; projects?: BudgetOption[] }>;
+  projects?: (user: User) => Promise<{ enabled: boolean; projects: BudgetOption[] }>;
   confirm: (user: User, id: string, resolved: boolean) => Promise<boolean>;
   status: () => Promise<CorpusStatus>;
   weeklySnapshot: (from: string, to: string) => Promise<WeeklySnapshot>;
@@ -75,6 +77,11 @@ export function createClubProtocolRouter(options: Options) {
     } catch { res.status(503).json({ error: 'No se pudo comprobar el corpus' }); }
   });
 
+  router.get('/proyectos', async (_req, res) => {
+    try { res.json(options.projects ? await options.projects(res.locals.clubProtocolUser as User) : { enabled: false, projects: [] }); }
+    catch { res.status(503).json({ error: 'No se pudieron consultar los proyectos autorizados' }); }
+  });
+
   router.post('/consultas', rateLimit({
     windowMs: 60_000, max: 20, standardHeaders: true, legacyHeaders: false,
     keyGenerator: (_req, res) => (res.locals.clubProtocolUser as User).externalId,
@@ -83,6 +90,8 @@ export function createClubProtocolRouter(options: Options) {
     const body = req.body as Record<string, unknown> | null;
     const question = body?.pregunta;
     const context = body?.contexto ?? [];
+    const selected = body?.proyecto;
+    if (selected !== undefined && (typeof selected !== 'string' || !/^club:[a-f0-9-]{36}$/iu.test(selected))) return void res.status(400).json({ error: 'Proyecto inválido' });
     if (body?.usuario_id !== user.externalId || body?.canal !== 'club_lyn' ||
         !uuid.test(String(body?.conversacion_id || '')) || typeof question !== 'string' ||
         !question.trim() || question.length > 2000 || !Array.isArray(context) || context.length > 6 ||
@@ -90,9 +99,10 @@ export function createClubProtocolRouter(options: Options) {
       return void res.status(400).json({ error: 'Consulta inválida' });
     }
     try {
-      const [result, status] = await Promise.all([options.ask(user, question, context), options.status().catch(() => null)]);
+      const [result, status] = await Promise.all([options.ask(user, question, context, selected as string | undefined, String(body.conversacion_id)), options.status().catch(() => null)]);
       res.json({
         consulta_id: result.id,
+        ...(result.budget ? { budget: result.budget, projects: result.projects } : {}),
         clasificacion: result.classification,
         respuesta: result.answer,
         fuentes: result.sources.map(source => ({

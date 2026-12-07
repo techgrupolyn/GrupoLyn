@@ -30,6 +30,16 @@ function setup(enabled = true) {
   return { app, ask, confirm, resolveUser, weeklySnapshot, authorized };
 }
 
+it('passes an explicit project only after verifying Club identity and rejects malformed selections',async()=>{
+ const f=setup(),body={usuario_id:user.externalId,canal:'club_lyn',conversacion_id:conversationId,pregunta:'¿Incluye mampara?',contexto:[]};
+ const project='club:00000000-0000-4000-8000-000000000011';
+ expect((await f.authorized().send({...body,proyecto:project})).status).toBe(200);
+ expect(f.ask).toHaveBeenCalledWith(user,body.pregunta,[],project,conversationId);
+ expect((await f.authorized().send({...body,proyecto:'../otro'})).status).toBe(400);
+ expect((await f.authorized().send({...body,usuario_id:'otro',proyecto:project})).status).toBe(400);
+ expect(f.ask).toHaveBeenCalledTimes(1);
+});
+
 describe('Club LYN protocol bridge', () => {
   it('fails closed when disabled or missing service credentials', async () => {
     const { app } = setup(false);
@@ -54,7 +64,7 @@ describe('Club LYN protocol bridge', () => {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ consulta_id: consultationId, clasificacion: 'no_urgente', respuesta: 'Respuesta citada', fuentes: [{ documento: 'Control', seccion: 'página 2', url: 'https://drive.google.com/file/d/1abcdefghijklmno/view' }], corpus: { version: 'v1' } });
     expect(JSON.stringify(result.body)).not.toContain(serviceToken);
-    expect(ask).toHaveBeenCalledWith(user, '¿Qué debo hacer?', [{ author: 'user', text: 'Seguimiento' }]);
+    expect(ask).toHaveBeenCalledWith(user, '¿Qué debo hacer?', [{ author: 'user', text: 'Seguimiento' }], undefined, conversationId);
   });
 
   it('does not accept a different user or malformed conversation', async () => {

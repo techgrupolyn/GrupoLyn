@@ -1,7 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import { callProtocolGemini } from '../protocol-gemini.ts';
+import { callProtocolGemini,countBudgetTokens } from '../protocol-gemini.ts';
 
 describe('Gemini para protocolos', () => {
+  it('counts the masked project with the model tokenizer without invoking generation',async()=>{
+    const fetcher=vi.fn(async()=>Response.json({totalTokens:432}));
+    expect(await countBudgetTokens('<presupuesto_proyecto ref="P1">Datos enmascarados</presupuesto_proyecto>',new AbortController().signal,{apiKey:'synthetic-only',model:'test-model',fetcher})).toBe(432);
+    expect(fetcher).toHaveBeenCalledWith('https://generativelanguage.googleapis.com/v1beta/models/test-model:countTokens',expect.objectContaining({redirect:'error'}));
+    await expect(countBudgetTokens('dato',new AbortController().signal,{apiKey:'synthetic-only',fetcher:async()=>Response.json({totalTokens:'432'})})).rejects.toThrow('budget-token-counter-invalid');
+  });
+  it('uses the budget schema and shared abort signal only for the budget call',async()=>{
+    const controller=new AbortController(),responseSchema={type:'object',properties:{resultado:{type:'string'}}};
+    const fetcher=vi.fn(async(_input:Parameters<typeof fetch>[0],_init?:Parameters<typeof fetch>[1])=>Response.json({output_text:'{"resultado":"incluido"}'}));
+    await callProtocolGemini('sistema','datos',{apiKey:'test-only',fetcher,responseSchema,signal:controller.signal});
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).response_format.schema).toEqual(responseSchema);
+    controller.abort();expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
   it('reserva salida suficiente y reduce el razonamiento', async () => {
     const fetcher = vi.fn(async (_input: Parameters<typeof fetch>[0], _init?: Parameters<typeof fetch>[1]) => new Response(JSON.stringify({ steps: [{ type: 'model_output', content: [{ text: '{"ok":true}' }] }] }), { status: 200 }));
     const result = await callProtocolGemini('sistema', 'pregunta', { apiKey: 'test-only', fetcher });

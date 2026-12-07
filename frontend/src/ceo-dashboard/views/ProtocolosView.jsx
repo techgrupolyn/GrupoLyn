@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '../api';
+import BudgetEvidence from './BudgetEvidence';
 import ProtocolosAdminPanel from './ProtocolosAdminPanel';
 
 const projectSheetId = '1H43otMwHAzD724u-e2s8czAoNLnxCW95kOUm3bNhG3w';
@@ -20,6 +21,9 @@ function sourceUrl(source) {
 export default function ProtocolosView() {
   const isPreview = window.location.pathname === '/protocolos-preview.html';
   const [status, setStatus] = useState(null);
+  const [projects,setProjects]=useState([]);
+  const [selectedProject,setSelectedProject]=useState('');
+  const [budgetAvailable,setBudgetAvailable]=useState(false);
   const [question, setQuestion] = useState('');
   const [result, setResult] = useState(null);
   const [feedback, setFeedback] = useState(null);
@@ -38,6 +42,7 @@ export default function ProtocolosView() {
     });
     const retry = setInterval(checkStatus, 60_000);
     void checkStatus();
+    void api.protocols.projects?.().then(value=>{if(active){setProjects(value.projects.filter(p=>p.hasBase));setBudgetAvailable(value.enabled);}}).catch(()=>{});
     return () => { active = false; clearInterval(retry); };
   }, []);
 
@@ -48,7 +53,7 @@ export default function ProtocolosView() {
     setError('');
     setResult(null);
     setFeedback(null);
-    try { setResult(await api.protocols.ask(question.trim())); }
+    try { setResult(await api.protocols.ask(question.trim(),selectedProject)); }
     catch (requestError) { setError(requestError.body || requestError.message); }
     finally { setLoading(false); }
   };
@@ -85,6 +90,7 @@ export default function ProtocolosView() {
     {stale && <p role="status" className="rounded border border-amber-300/30 p-4 text-sm text-amber-100">La última sincronización correcta de los protocolos tiene más de 24 horas o no se ha podido confirmar. La versión visible puede estar desactualizada.</p>}
     {status?.canManage && <details className="rounded border border-[#2E2E2E] bg-[#141414] p-4 text-xs text-[#BFBFBF]"><summary className="cursor-pointer font-semibold text-[#F2F2F2]">Informe de sincronización · Solo Tech/Dirección</summary><div className="mt-4 space-y-3">{status.report ? <><p>Última revisión: {new Date(status.report.checkedAt).toLocaleString('es-ES')}</p>{status.report.error && <p className="text-amber-200">{status.report.error}</p>}<ul className="space-y-2">{status.report.files.map(file => <li key={file.id} className="rounded border border-[#2E2E2E] p-2"><strong>{file.name}</strong> · {file.status} · {file.sections} secciones · {file.tables} tablas · ~{file.tokens} tokens{file.warnings.map((warning, index) => <p key={index} className="mt-1 text-amber-200">{warning}</p>)}</li>)}</ul></> : <p>Aún no hay sincronizaciones registradas.</p>}<button type="button" onClick={sync} disabled={syncing || !status.enabled} className="rounded border border-[#737373] px-3 py-2 disabled:opacity-40">{syncing ? 'Sincronizando…' : 'Sincronizar ahora'}</button></div></details>}
     <form onSubmit={ask} className="space-y-3">
+      {budgetAvailable&&<div><label htmlFor="protocol-project" className="text-sm">Proyecto para consultar presupuesto (opcional)</label><select id="protocol-project" value={selectedProject} disabled={loading} onChange={e=>setSelectedProject(e.target.value)} className="mt-2 w-full rounded border border-[#2E2E2E] bg-[#141414] p-3"><option value="">Identificar por la pregunta</option>{projects.map(p=><option key={p.id} value={p.id}>{p.nombre}</option>)}</select></div>}
       <label htmlFor="protocol-question" className="block text-sm font-medium text-[#F2F2F2]">Tu duda</label>
       <textarea id="protocol-question" value={question} onChange={event => setQuestion(event.target.value)} rows={4} maxLength={2000} className="w-full rounded border border-[#2E2E2E] bg-[#141414] p-4 text-sm text-[#F2F2F2] outline-none focus:border-amber-300/60" placeholder="¿Cómo se hace una revisión semanal con el PMC?" />
       <button type="submit" disabled={!status?.enabled || !status?.versionId || !question.trim() || loading} className="rounded bg-[#BFBFBF] px-5 py-2.5 text-sm font-semibold text-black disabled:cursor-not-allowed disabled:opacity-40">{loading ? 'Consultando…' : 'Enviar consulta'}</button>
@@ -93,6 +99,7 @@ export default function ProtocolosView() {
     {result && <article className="space-y-5 rounded border border-[#2E2E2E] bg-[#141414] p-5">
       <p className={`text-xs font-semibold uppercase tracking-wider ${result.classification === 'urgente' ? 'text-red-300' : 'text-[#BFBFBF]'}`}>{result.classification.replace('_', ' ')}</p>
       <p className="whitespace-pre-wrap text-sm leading-relaxed text-[#F2F2F2]">{result.answer}</p>
+      {result.budget&&<BudgetEvidence budget={result.budget}/>}
       {result.sources?.length > 0 && <div><h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#BFBFBF]">Fuentes</h3><ul className="space-y-2">{result.sources.map((source, index) => <li key={`${source.doc_id}-${source.seccion}-${index}`} className="rounded border border-[#2E2E2E] p-3 text-xs text-[#BFBFBF]">{source.doc_id.startsWith('local:') ? <span className="font-medium text-amber-200">{source.name} · {source.seccion}</span> : <a href={sourceUrl(source)} target="_blank" rel="noopener noreferrer" className="font-medium text-amber-200 underline">{source.name} · {source.seccion}</a>}{source.modifiedTime && <span className="ml-2 text-[#737373]">{new Date(source.modifiedTime).toLocaleDateString('es-ES')}</span>}<p className="mt-1">“{source.cita}”</p></li>)}</ul></div>}
       {result.contradiction && <p className="text-xs text-amber-200">Hay instrucciones contradictorias en dos documentos. Consulta con el responsable antes de actuar.</p>}
       {result.derivationRole && <p className="text-xs text-[#BFBFBF]">A quién acudir: {result.derivationRole}{result.derivationPerson ? ` · ${result.derivationPerson}` : ''}</p>}

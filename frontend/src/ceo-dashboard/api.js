@@ -79,7 +79,8 @@ export const api = {
   askAI: (pregunta) => request('/ceo/ask', { method: 'POST', body: JSON.stringify({ pregunta }) }),
   protocols: {
     status: () => request('/protocolos/estado'),
-    ask: (pregunta) => request('/protocolos/consultar', { method: 'POST', body: JSON.stringify({ pregunta }) }),
+    projects: () => request('/protocolos/proyectos'),
+    ask: (pregunta, proyecto) => request('/protocolos/consultar', { method: 'POST', body: JSON.stringify({ pregunta, ...(proyecto?{proyecto}:{}) }) }),
     feedback: (id, resuelta) => request(`/protocolos/${encodeURIComponent(id)}/confirmar`, { method: 'POST', body: JSON.stringify({ resuelta }) }),
     sync: () => request('/protocolos/sincronizar', { method: 'POST' }),
     queries: (offset = 0) => request(`/protocolos/consultas?offset=${offset}`),
