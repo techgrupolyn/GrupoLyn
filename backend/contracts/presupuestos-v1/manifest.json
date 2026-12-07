@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "files": {
+    "contract.ts": "ccf1ec4fe8bc052533c4fa8705a014c1be7c011a8c73a17e2d6f9e44578af4f5",
+    "schema.json": "7096e3073e4e075118a086804c39054b6bbd9374b681eb4317ca178cf82aea4d",
+    "examples.json": "4953697acf309eda0d5ea7758f188d7c8e27045b950db1d33b003cc9ada90c9a",
+    "openapi.yaml": "38179126956c89489125e86484e6a0d9b6088567e4e90de8a75f23589d820269"
+  }
+}

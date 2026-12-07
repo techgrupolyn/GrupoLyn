@@ -49,6 +49,9 @@ jobs:
         run: psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE lyn_qa_retest;'
       - run: npm run migrate
         working-directory: backend
+      - name: Shared budget contract v1
+        run: node --experimental-strip-types scripts/verify-budget-contract.mjs
+        working-directory: backend
       - run: npm run typecheck
         working-directory: backend
       - run: npm test

@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info:
+  title: Club LYN · Presupuesto vigente de solo lectura
+  version: 1.0.0
+  description: >-
+    Acceso entre servidores para agente-protocolos, alcance presupuestos:lectura.
+    Identidad UUID procedente de una sesión interna verificada; permisos actuales de Club LYN.
+    Sin precios, costes, márgenes ni campos de clientes. Sin operaciones de escritura.
+servers:
+  - url: https://club-lyn.grupolyn.com
+security:
+  - budgetServiceToken: []
+paths:
+  /api/agentes/v1/usuarios/{usuario_id}/proyectos:
+    get:
+      operationId: listarProyectosPresupuesto
+      parameters:
+        - $ref: '#/components/parameters/userPath'
+      responses:
+        '200':
+          description: Proyectos visibles, incluidos los que aún no tienen base validada.
+          content:
+            application/json:
+              schema:
+                $ref: './schema.json'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '403':
+          $ref: '#/components/responses/forbidden'
+        '429':
+          $ref: '#/components/responses/limited'
+        '503':
+          $ref: '#/components/responses/unavailable'
+  /api/agentes/v1/proyectos/{proyecto_id}/presupuesto/lineas:
+    get:
+      operationId: leerPresupuestoVigente
+      parameters:
+        - name: proyecto_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: usuario_id
+          in: query
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: >-
+            ok con base validada, líneas y totales calculados en Club;
+            sin_base_vigente sin inferir inclusión;
+            sin_acceso idéntico para un proyecto inexistente o no autorizado.
+            Las ampliaciones pendientes no contribuyen a los totales.
+          content:
+            application/json:
+              schema:
+                $ref: './schema.json'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '403':
+          $ref: '#/components/responses/forbidden'
+        '429':
+          $ref: '#/components/responses/limited'
+        '503':
+          $ref: '#/components/responses/unavailable'
+components:
+  securitySchemes:
+    budgetServiceToken:
+      type: http
+      scheme: bearer
+      description: Credencial dedicada por entorno; independiente de SSO y de las sesiones del navegador.
+  parameters:
+    userPath:
+      name: usuario_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    unauthorized:
+      description: Credencial ausente, inválida, inactiva o de otro entorno.
+    forbidden:
+      description: Usuario inactivo o externo; no se revela información del proyecto.
+    limited:
+      description: Ventana móvil de 30 solicitudes por usuario o 600 por cliente M2M en un minuto.
+      headers:
+        Retry-After:
+          schema: {type: integer, const: 60}
+    unavailable:
+      description: Función apagada, fuente incompleta, auditoría fallida o servicio no disponible. No equivale a ausencia de partidas.

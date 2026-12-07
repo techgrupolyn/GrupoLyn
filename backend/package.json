@@ -41,6 +41,8 @@
     "@types/pg": "^8.20.1",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^4.1.11",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
     "happy-dom": "^20.11.1",
     "pg-mock": "^1.0.1",
     "supertest": "^7.2.2",

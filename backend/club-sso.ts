@@ -2,9 +2,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
+import type { Pool } from 'pg';
 import type { SupabaseAuthenticatedUser } from './supabase-auth.ts';
 
 type DashboardUser = { id: number; usuario: string; nombre: string | null; rol: string };
+// SSO transfers identity to an existing local account; it must never provision one.
+export async function resolveExistingClubSsoUser(pool:Pick<Pool,'query'>,identity:SupabaseAuthenticatedUser):Promise<DashboardUser|null>{
+  if(!identity.id||identity.id.length>255)return null;
+  const result=await pool.query<DashboardUser>("SELECT id,usuario,nombre,rol FROM usuarios WHERE auth_provider='supabase' AND external_auth_user_id=$1 AND activo=TRUE LIMIT 1",[identity.id]);
+  return result.rows[0]||null;
+}
+
 type SsoOptions = {
   clubOrigin: string;
   dashboardOrigin: string;

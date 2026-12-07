@@ -31,7 +31,7 @@ export async function loadProtocolReport(pool: Pool, filters: ProtocolReportFilt
   const parameters = [`${filters.from}T00:00:00Z`, upper.toISOString(), filters.area, filters.role, filters.minCount];
   const filtered = `WITH filtered AS (
     SELECT * FROM agente_protocolos_consultas
-    WHERE creado_en >= $1::timestamptz AND creado_en < $2::timestamptz
+    WHERE tipo_consulta = 'protocolo' AND creado_en >= $1::timestamptz AND creado_en < $2::timestamptz
       AND ($3::text IS NULL OR area = $3)
       AND ($4::text IS NULL OR cargo = $4)
       AND clasificacion <> 'aclaracion'

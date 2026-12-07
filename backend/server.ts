@@ -22,7 +22,7 @@ import { createMultiAccountDriveRequest, iterateGoogleDriveFolderFiles, type Goo
 import { createMeetingRecordingService, ensureMeetingRecordingSchema, recordingState } from './meeting-recordings.ts';
 import { meetingDirectoryContext, syncSupabaseDirectory, supabaseDirectoryConfigFromEnv, type MeetingDirectoryCandidate } from './supabase-directory.ts';
 import { authenticateWithSupabasePassword, authenticateWithSupabaseAccessToken, isSupabaseAuthConfigured, supabaseAuthConfigFromEnv, SupabaseAuthServiceError, type SupabaseAuthenticatedUser } from './supabase-auth.ts';
-import { createClubSsoRouter, ssoOrigin } from './club-sso.ts';
+import { resolveExistingClubSsoUser, createClubSsoRouter, ssoOrigin } from './club-sso.ts';
 import { createPhoneEvidenceLookup, createPhoneEvidenceRouter, phoneEvidenceConfigFromEnv } from './phone-evidence.ts';
 import { createPhonePrefixInference } from './phone-prefix.ts';
 import { Readable } from 'stream';
@@ -44,6 +44,9 @@ import { ensureSummaryJobs, acquireSummaryLock, releaseSummaryLock, markSummaryM
 import { generateBatchedGlobalSummary } from './global-summary-batches.ts';
 import { evolutionHistoryPages } from './evolution-history.ts';
 import { ensureWhatsAppReliability, createWhatsAppInbox, pendingWhatsAppCoverage, recordWhatsAppHealth } from './whatsapp-reliability.ts';
+import { createAgentCrossSso } from './cross-sso.ts';
+import { createBudgetIntegration } from './budget-integration.ts';
+import { budgetEnabled } from './budget-runtime.ts';
 import { askProtocolAgent, type ProtocolAgentDependencies } from './protocol-agent.ts';
 import { createClubProtocolRouter } from './protocol-club-api.ts';
 import { resolveProtocolClubIdentity } from './protocol-club-identity.ts';
@@ -219,13 +222,15 @@ app.use(cors({
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(compression());
 app.use('/api/integrations/club-lyn/phone-evidence', createPhoneEvidenceRouter(phoneEvidenceConfigFromEnv(), createPhoneEvidenceLookup(pool), createPhonePrefixInference(pool)));
+app.use(createAgentCrossSso({pool,readSession: readCeoSession,createToken:createCeoToken}));
 app.use('/api/club/protocolos', express.json({ limit: '20kb' }), createClubProtocolRouter({
   enabled: process.env.PROTOCOL_AGENT_ENABLED === 'true' && process.env.PROTOCOL_CLUB_ENABLED === 'true',
   serviceToken: process.env.CROSS_SSO_CLUB_TO_AGENT_TOKEN || '',
   resolveUser: (externalId) => resolveProtocolClubIdentity(pool, externalId, dashboardRoleFromOrgPosition),
-  ask: async (user, question, context) => {
+  projects: (user) => createBudgetIntegration(pool).projects(user.id),
+  ask: async (user, question, context, selected) => {
     const clubAdmin = canReadRestrictedProtocol(user.role) ? false : await hasClubAdminRole((sql, params) => pool.query<{ allowed: boolean }>(sql, params), user.id);
-    return askProtocolAgent({ userId: user.id, role: user.role, mayReadRestricted: canReadRestrictedProtocol(user.role) || clubAdmin, question, context, channel: 'club_lyn' }, protocolAgentDependencies(user.role, clubAdmin));
+    return createBudgetIntegration(pool).ask({ userId: user.id, role: user.role, mayReadRestricted: canReadRestrictedProtocol(user.role) || clubAdmin, question, context, channel: 'club_lyn' }, protocolAgentDependencies(user.role, clubAdmin), selected);
   },
   confirm: (user, id, resolved) => recordProtocolFeedback(pool, id, user.id, resolved, 'club_lyn'),
   status: async () => {
@@ -9106,6 +9111,14 @@ function protocolAgentDependencies(role: string, clubAdmin: boolean): ProtocolAg
   };
 }
 
+app.get('/api/protocolos/proyectos', requireProtocolUser, protocolQueryLimiter, async (_req: Request, res: Response) => {
+  res.set('Cache-Control','no-store');res.vary('Authorization');
+  if (process.env.PROTOCOL_AGENT_ENABLED !== 'true') return res.status(503).json({ error: 'El agente no está activo' });
+  const id=(res.locals.ceoSession as CeoSession).id;if(!id)return res.status(401).json({error:'Identidad no disponible'});
+  try { res.json(await createBudgetIntegration(pool).projects(id)); }
+  catch { res.status(503).json({ error: 'No se pudieron consultar los proyectos autorizados' }); }
+});
+
 app.post('/api/protocolos/consultar', requireProtocolUser, protocolQueryLimiter, async (req: Request, res: Response) => {
   if (process.env.PROTOCOL_AGENT_ENABLED !== 'true') return res.status(503).json({ error: 'El agente de protocolos no está activo' });
   const session = res.locals.ceoSession as CeoSession;
@@ -9113,7 +9126,8 @@ app.post('/api/protocolos/consultar', requireProtocolUser, protocolQueryLimiter,
   try {
     const role = String(session.rol || '');
     const clubAdmin = canReadRestrictedProtocol(role) ? false : await hasClubAdminRole((sql, params) => pool.query<{ allowed: boolean }>(sql, params), session.id);
-    const result = await askProtocolAgent({ userId: session.id, role, mayReadRestricted: canReadRestrictedProtocol(role) || clubAdmin, question: String(req.body?.pregunta || ''), channel: 'superagente' }, protocolAgentDependencies(role, clubAdmin));
+    if (req.body?.proyecto !== undefined && (typeof req.body.proyecto !== 'string' || !/^club:[a-f0-9-]{36}$/iu.test(req.body.proyecto))) return res.status(400).json({ error: 'Proyecto inválido' });
+    const result = await createBudgetIntegration(pool).ask({ userId: session.id, role, mayReadRestricted: canReadRestrictedProtocol(role) || clubAdmin, question: String(req.body?.pregunta || ''), channel: 'superagente' }, protocolAgentDependencies(role, clubAdmin), req.body?.proyecto);
     res.json(result);
   } catch (error) {
     const message = (error as Error).message;

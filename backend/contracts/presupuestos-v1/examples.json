@@ -1,0 +1,141 @@
+[
+  {
+    "name": "projects",
+    "value": {
+      "schema_version": 1,
+      "proyectos": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "codigo": "P1",
+          "nombre": "Proyecto ficticio",
+          "tiene_base_vigente": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "base-plus-approved-delta",
+    "value": {
+      "schema_version": 1,
+      "estado": "ok",
+      "proyecto_id": "00000000-0000-4000-8000-000000000001",
+      "presupuesto_version_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_vigente_desde": "2026-10-20T12:00:00.000Z",
+      "lineas": [
+        {
+          "linea_id": "base:linea-1",
+          "origen": "base",
+          "ampliacion_numero": null,
+          "ampliacion_estado": "vigente",
+          "partida": "Tabiques",
+          "codigo": "PL1",
+          "descripcion": "Tabique de pladur en salón",
+          "cantidad": 10,
+          "unidad": "m2",
+          "estancia": "Salón"
+        },
+        {
+          "linea_id": "ampliacion:linea-2",
+          "origen": "ampliacion",
+          "ampliacion_numero": 2,
+          "ampliacion_estado": "aprobada",
+          "partida": "Tabiques",
+          "codigo": "PL1",
+          "descripcion": "Tabique de pladur en salón",
+          "cantidad": 5,
+          "unidad": "m2",
+          "estancia": "Salón"
+        }
+      ],
+      "totales": [
+        {
+          "codigo": "PL1",
+          "unidad": "m2",
+          "cantidad": 15
+        }
+      ]
+    }
+  },
+  {
+    "name": "pending-only",
+    "value": {
+      "schema_version": 1,
+      "estado": "ok",
+      "proyecto_id": "00000000-0000-4000-8000-000000000001",
+      "presupuesto_version_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_vigente_desde": "2026-10-20T12:00:00.000Z",
+      "lineas": [
+        {
+          "linea_id": "ampliacion:linea-3",
+          "origen": "ampliacion",
+          "ampliacion_numero": 3,
+          "ampliacion_estado": "pendiente",
+          "partida": "Tabiques",
+          "codigo": "MA1",
+          "descripcion": "Mampara de ducha de prueba",
+          "cantidad": 1,
+          "unidad": "m2",
+          "estancia": "Salón"
+        }
+      ],
+      "totales": []
+    }
+  },
+  {
+    "name": "cancelled-total",
+    "value": {
+      "schema_version": 1,
+      "estado": "ok",
+      "proyecto_id": "00000000-0000-4000-8000-000000000001",
+      "presupuesto_version_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "base_vigente_desde": "2026-10-20T12:00:00.000Z",
+      "lineas": [
+        {
+          "linea_id": "base:linea-1",
+          "origen": "base",
+          "ampliacion_numero": null,
+          "ampliacion_estado": "vigente",
+          "partida": "Tabiques",
+          "codigo": "PL1",
+          "descripcion": "Tabique de pladur en salón",
+          "cantidad": 10,
+          "unidad": "m2",
+          "estancia": "Salón"
+        },
+        {
+          "linea_id": "ampliacion:linea-2",
+          "origen": "ampliacion",
+          "ampliacion_numero": 2,
+          "ampliacion_estado": "aprobada",
+          "partida": "Tabiques",
+          "codigo": "PL1",
+          "descripcion": "Tabique de pladur en salón",
+          "cantidad": -10,
+          "unidad": "m2",
+          "estancia": "Salón"
+        }
+      ],
+      "totales": [
+        {
+          "codigo": "PL1",
+          "unidad": "m2",
+          "cantidad": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "no-access",
+    "value": {
+      "schema_version": 1,
+      "estado": "sin_acceso"
+    }
+  },
+  {
+    "name": "no-base",
+    "value": {
+      "schema_version": 1,
+      "estado": "sin_base_vigente"
+    }
+  }
+]

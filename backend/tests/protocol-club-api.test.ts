@@ -30,6 +30,16 @@ function setup(enabled = true) {
   return { app, ask, confirm, resolveUser, weeklySnapshot, authorized };
 }
 
+it('passes an explicit project only after verifying Club identity and rejects malformed selections',async()=>{
+ const f=setup(),body={usuario_id:user.externalId,canal:'club_lyn',conversacion_id:conversationId,pregunta:'¿Incluye mampara?',contexto:[]};
+ const project='club:00000000-0000-4000-8000-000000000011';
+ expect((await f.authorized().send({...body,proyecto:project})).status).toBe(200);
+ expect(f.ask).toHaveBeenCalledWith(user,body.pregunta,[],project);
+ expect((await f.authorized().send({...body,proyecto:'../otro'})).status).toBe(400);
+ expect((await f.authorized().send({...body,usuario_id:'otro',proyecto:project})).status).toBe(400);
+ expect(f.ask).toHaveBeenCalledTimes(1);
+});
+
 describe('Club LYN protocol bridge', () => {
   it('fails closed when disabled or missing service credentials', async () => {
     const { app } = setup(false);

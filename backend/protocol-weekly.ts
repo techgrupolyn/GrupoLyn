@@ -25,7 +25,7 @@ export async function loadProtocolWeeklySnapshot(pool: Pool, from: string, to: s
       TRIM(corpus_version_id) AS corpus_version,
       (validacion='rechazada') AS cita_invalida, tokens_entrada, tokens_salida
     FROM agente_protocolos_consultas
-    WHERE creado_en >= $1::timestamptz AND creado_en < $2::timestamptz AND clasificacion <> 'aclaracion'
+    WHERE tipo_consulta = 'protocolo' AND creado_en >= $1::timestamptz AND creado_en < $2::timestamptz AND clasificacion <> 'aclaracion'
     ORDER BY creado_en, id`, [from, to]);
   const metrics = new Map<string, { estado: string; total: number; entrada: number; cache: number; salida: number }>();
   for (const row of result.rows) {
