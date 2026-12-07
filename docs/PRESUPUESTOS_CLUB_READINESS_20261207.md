@@ -57,14 +57,16 @@ El cliente usa timeout de tres segundos y un reintento de lectura. Abre el circu
 
 ## Instalación después de revisión
 
-Se necesitan los cambios de Club LYN y GrupoLyn juntos. El frontend por sí solo no instala servicios Node ni ejecuta migraciones.
+Se necesitan los cambios de Club LYN y GrupoLyn juntos. El paquete `services/protocol-budget/Dockerfile` contiene únicamente los runtimes de API/SSO y sus dependencias de servidor. `services/protocol-budget/compose.yaml` es un overlay del Compose existente; ambos servicios pertenecen al perfil opcional `protocol-budget`, sin puertos publicados. Nginx los resuelve dentro de la misma red Docker. El frontend sigue arrancando sin ese perfil; las rutas de API desactivadas no devuelven HTML de la SPA.
+
+Después de preparar credenciales y esquema, el operador puede instalar el perfil en el **mismo proyecto Compose** con `docker compose -f docker-compose.yml -f services/protocol-budget/compose.yaml --profile protocol-budget up -d --build`. Instalar los procesos no enciende los flags de negocio. En Elestio se debe conservar la red y configuración del proyecto existente; no crear otro servicio de pago. El frontend por sí solo no instala servicios Node ni ejecuta migraciones.
 
 ### Club LYN
 
 1. Respaldar esquema y configuración. Aplicar, en orden, las migraciones `20261207120000`, `20261207130000` y `20261207140000`. No insertan credenciales, referencias de obra ni activaciones.
 2. Crear un login de API sin privilegios adicionales, miembro de `agente_presupuesto_lector`; otro login separado, miembro de `club_cross_sso_worker`, para el acceso cruzado. No usar `service_role`, `postgres` o `supabase_admin` como conexión PostgreSQL de esos runtimes.
-3. Ejecutar `local/budget-api/server.mjs`, enlazado a `127.0.0.1:4394`; publicar únicamente `/api/agentes/v1/` por el proxy HTTPS existente.
-4. Ejecutar `local/cross-sso/server.mjs`, enlazado a `127.0.0.1:4395`; publicar únicamente `/api/auth/cross-sso/` por el mismo dominio. Los secretos administrativos de Auth permanecen en el servidor. No cambiar el proxy global ni las rutas de otros módulos.
+3. Ejecutar `local/budget-api/server.mjs`, enlazado a `127.0.0.1:4394` si se ejecuta directamente, o a `0.0.0.0:4394` exclusivamente dentro de la red privada del Compose sin publicar el puerto; publicar únicamente `/api/agentes/v1/` por el proxy HTTPS existente.
+4. Ejecutar `local/cross-sso/server.mjs`, enlazado a `127.0.0.1:4395` directamente, o a `0.0.0.0:4395` únicamente en esa red privada; publicar únicamente `/api/auth/cross-sso/` por el mismo dominio. Los secretos administrativos de Auth permanecen en el servidor. No cambiar el proxy global ni las rutas de otros módulos.
 5. Configurar el M2M `agente-protocolos`, alcance `presupuestos:lectura`, guardando únicamente el SHA-256 del token en `agente_presupuestos.clientes`; tokens distintos en QA y producción. `control.habilitado` y `clientes.activo` permanecen apagados hasta la verificación.
 6. Comprobar salud de los procesos, 401 sin token, 403 para externos y ausencia de precios/datos personales en DTOs y registros. Conservar el respaldo y probar el apagado mediante flags antes de habilitar consultas.
 
