@@ -12,7 +12,7 @@ type Options = {
   enabled: boolean;
   serviceToken: string;
   resolveUser: (externalId: string) => Promise<User | null>;
-  ask: (user: User, question: string, context: Array<{ author: 'user' | 'assistant'; text: string }>, selected?: string) => Promise<ProtocolAgentResult & { budget?: BudgetAgentResult['budget']; projects?: BudgetOption[] }>;
+  ask: (user: User, question: string, context: Array<{ author: 'user' | 'assistant'; text: string }>, selected?: string, conversationId?: string) => Promise<ProtocolAgentResult & { budget?: BudgetAgentResult['budget']; projects?: BudgetOption[] }>;
   projects?: (user: User) => Promise<{ enabled: boolean; projects: BudgetOption[] }>;
   confirm: (user: User, id: string, resolved: boolean) => Promise<boolean>;
   status: () => Promise<CorpusStatus>;
@@ -99,7 +99,7 @@ export function createClubProtocolRouter(options: Options) {
       return void res.status(400).json({ error: 'Consulta inválida' });
     }
     try {
-      const [result, status] = await Promise.all([(selected ? options.ask(user, question, context, selected as string) : options.ask(user, question, context)), options.status().catch(() => null)]);
+      const [result, status] = await Promise.all([options.ask(user, question, context, selected as string | undefined, String(body.conversacion_id)), options.status().catch(() => null)]);
       res.json({
         consulta_id: result.id,
         ...(result.budget ? { budget: result.budget, projects: result.projects } : {}),

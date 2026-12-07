@@ -228,9 +228,9 @@ app.use('/api/club/protocolos', express.json({ limit: '20kb' }), createClubProto
   serviceToken: process.env.CROSS_SSO_CLUB_TO_AGENT_TOKEN || '',
   resolveUser: (externalId) => resolveProtocolClubIdentity(pool, externalId, dashboardRoleFromOrgPosition),
   projects: (user) => createBudgetIntegration(pool).projects(user.id),
-  ask: async (user, question, context, selected) => {
+  ask: async (user, question, context, selected, conversationId) => {
     const clubAdmin = canReadRestrictedProtocol(user.role) ? false : await hasClubAdminRole((sql, params) => pool.query<{ allowed: boolean }>(sql, params), user.id);
-    return createBudgetIntegration(pool).ask({ userId: user.id, role: user.role, mayReadRestricted: canReadRestrictedProtocol(user.role) || clubAdmin, question, context, channel: 'club_lyn' }, protocolAgentDependencies(user.role, clubAdmin), selected);
+    return createBudgetIntegration(pool).ask({ userId: user.id, role: user.role, mayReadRestricted: canReadRestrictedProtocol(user.role) || clubAdmin, question, context, conversationId, channel: 'club_lyn' }, protocolAgentDependencies(user.role, clubAdmin), selected);
   },
   confirm: (user, id, resolved) => recordProtocolFeedback(pool, id, user.id, resolved, 'club_lyn'),
   status: async () => {

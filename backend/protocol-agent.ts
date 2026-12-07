@@ -10,6 +10,7 @@ export type ProtocolQuery = {
   role: string;
   question: string;
   channel: 'superagente' | 'club_lyn';
+  conversationId?: string;
   mayReadRestricted?: boolean;
   context?: Array<{ author: 'user' | 'assistant'; text: string }>;
 };

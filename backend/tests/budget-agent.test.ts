@@ -17,7 +17,7 @@ function setup(payload=examples[1].value,outputs:unknown[]=[defaultAnswer]){
  const deps={phase2:true,club:new ClubBudgetClient({origin:'https://club.example.test',token:'synthetic_qa_budget_credential_0123456789',environment:'qa',fetcher,sleep:async()=>{}}),drive:{listar_proyectos:async()=>[]as Array<{file_id:string;nombre:string}>,lineas:async()=>null as unknown},clubOrigin:'https://club.example.test',loadCorpus:async()=>corpus,clientNames:async()=>['María López'],roles:async()=>[{name:'PMC'}],generate,save:async(log:BudgetLog)=>{logs.push(log);},countTokens:async()=>100};
  return{deps,logs,fetcher,generate};
 }
-const query={userId:7,role:'Interiorista',question:'¿Proyecto ficticio incluye tabique de pladur?',clubUserId:user};
+const query={conversationId:'00000000-0000-4000-8000-000000000070',userId:7,role:'Interiorista',question:'¿Proyecto ficticio incluye tabique de pladur?',clubUserId:user};
 describe('budget source selection and prompt v1.2',()=>{
  it('rejects a forged project selection without looking up or revealing that project',async()=>{
   const f=setup(),result=await askBudgetAgent({...query,selected:'club:00000000-0000-4000-8000-999999999999'},f.deps);
@@ -149,9 +149,23 @@ describe('merged scope regressions',()=>{
  });
 });
 
+it('keeps personal markers stable only within the same authenticated conversation',async()=>{
+ const inputs:string[]=[];
+ for(const conversationId of [query.conversationId,query.conversationId,'00000000-0000-4000-8000-000000000071']){
+  const f=setup();
+  await askBudgetAgent({...query,conversationId,question:'¿Proyecto ficticio incluye el tabique para María López?'},{...f.deps,privacyPeople:async()=>[{id:'cliente:1',name:'María López',aliases:['María']}]});
+  inputs.push(JSON.stringify(f.generate.mock.calls));
+ }
+ const markers=inputs.map(s=>s.match(/\[PERSONA:[^\]]+\]/u)?.[0]);
+ expect(markers.every(Boolean)).toBe(true);
+ expect(markers[0]).toBe(markers[1]);
+ expect(markers[0]).not.toBe(markers[2]);
+ expect(inputs.join('')).not.toMatch(/María|López/u);
+});
+
 it('applies the stable directory mask to the question, budget context, response and registry',async()=>{
  const f=setup();const payload=structuredClone(examples[1].value);payload.lineas[0].descripcion='Tabique para María López';
- const marker=(await import('../budget-privacy.ts')).createConversationPrivacy('budget-user:7',[{id:'cliente:1',name:'María López',aliases:['María']}]);
+ const marker=(await import('../budget-privacy.ts')).createConversationPrivacy('budget-user:7:conversation:'+query.conversationId,[{id:'cliente:1',name:'María López',aliases:['María']}]);
  const safe=(await import('../budget-privacy.ts')).maskProtocolQuestion(payload.lineas[0].descripcion,marker);
  f.fetcher.mockImplementation(async(url:string|URL|Request)=>Response.json(String(url).endsWith('/proyectos')?examples[0].value:payload));
  f.generate.mockResolvedValue({text:JSON.stringify({resultado:'incluido',respuesta:'Incluido según la línea citada.',lineas:[{linea_id:'base:linea-1',cita:safe}]}),model:'fixture',inputTokens:1,outputTokens:1});

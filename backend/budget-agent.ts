@@ -81,13 +81,13 @@ export async function listBudgetOptions(d:Pick<Dependencies,'club'|'phase2'>,clu
  if(!clubUserId||!d.club)throw Error('identity');
  return (await d.club.listar_proyectos(clubUserId,signal)).map(p=>({id:'club:'+p.id,nombre:p.nombre,source:'clublyn',hasBase:p.tiene_base_vigente}));
 }
-export async function askBudgetAgent(q:{userId:number;role:string;question:string;clubUserId:string|null;selected?:string;channel?:ProtocolLog['channel']},d:Dependencies){
+export async function askBudgetAgent(q:{userId:number;role:string;question:string;clubUserId:string|null;selected?:string;channel?:ProtocolLog['channel'];conversationId?:string},d:Dependencies){
  if(!Number.isSafeInteger(q.userId)||q.userId<1||!q.role.trim()||!q.question.trim()||q.question.length>2000)throw Error('Consulta inválida');
  const start=(d.now||Date.now)(),id=randomUUID(),signal=AbortSignal.timeout(11500);
  const [corpus,clientNames,people]=await Promise.all([d.loadCorpus(),d.clientNames(),d.privacyPeople?.()]);if(!corpus)throw Error('El corpus de protocolos aún no está disponible');
  let options:BudgetOption[]=[],selected:BudgetOption|undefined,source:'clublyn'|null=null,projectId:string|null=null,version:string|null=null;
  let lines:Line[]=[],totals:Total[]=[],footer='',link='',answer='',result:string='error',validation:BudgetLog['validation']='ok',model:BudgetGeneration|null=null,usage:{text:string;model:string;inputTokens?:number|null;outputTokens?:number|null}|null=null;
- const privacy=people?createConversationPrivacy('budget-user:'+q.userId,people):{clientNames};
+ const privacy=people?createConversationPrivacy('budget-user:'+q.userId+':conversation:'+(q.conversationId||id),people):{clientNames};
  let mask=(s:string)=>maskProtocolQuestion(s,privacy);
  let inputTokens:number|null=null,outputTokens:number|null=null;
  try{
