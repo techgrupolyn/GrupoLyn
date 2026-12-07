@@ -42,6 +42,14 @@ describe('budget source selection and prompt v1.2',()=>{
   expect(()=>validateBudgetGeneration({...defaultAnswer,respuesta:'Total vigente: 15 m2 para el código PL1.'},p.lineas,p.totales)).not.toThrow();
   expect(()=>validateBudgetGeneration({...defaultAnswer,respuesta:'Total vigente: 1 m2 para el código PL1.'},p.lineas,p.totales)).toThrow('budget-answer-number');
  });
+ it('does not turn the 2 from m2 or amendment 2 into an invented measured quantity',()=>{
+  const p=examples[1].value;
+  expect(()=>validateBudgetGeneration({...defaultAnswer,respuesta:'Incluye 2 m2 de tabique.'},p.lineas,p.totales)).toThrow('budget-answer-quantity');
+ });
+ it.each(['¿Cuánto vale el presupuesto de Proyecto ficticio?','¿Cuál es el PVP de Proyecto ficticio?','¿Qué importe tiene Proyecto ficticio?','¿Qué margen tiene Proyecto ficticio?'])('refuses every monetary synonym without consulting line data: %s',async question=>{
+  expect(budgetIntent(question)).toBe(true);const f=setup(),result=await askBudgetAgent({...query,question},f.deps);
+  expect(result.budget.result).toBe('precio');expect(f.generate).not.toHaveBeenCalled();expect(f.fetcher).toHaveBeenCalledTimes(1);
+ });
  it('does not mistake a validated numeric UUID provenance ID for a customer phone',async()=>{
   const payload=structuredClone(examples[1].value);const id='base:00000000-0000-4000-8000-000000000021';payload.lineas[0].linea_id=id;
   const f=setup(payload,[{...defaultAnswer,lineas:[{...defaultAnswer.lineas[0],linea_id:id},defaultAnswer.lineas[1]]}]);
