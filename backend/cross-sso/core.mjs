@@ -69,4 +69,3 @@ export function createCrossSsoHandler(options){
   }catch{try{await audit('error',false,null,'internal');}catch{}return send(res,503,{error:'El acceso cruzado no está disponible. Usa el inicio de sesión normal.'});}
  };
 }
-

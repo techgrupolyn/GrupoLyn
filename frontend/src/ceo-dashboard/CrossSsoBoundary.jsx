@@ -14,4 +14,3 @@ export default function CrossSsoBoundary({children}){
  if(!receiving)return children;
  return <main className="mx-auto max-w-md p-8"><h1>Acceso al Superagente LYN</h1><p role={error?'alert':'status'}>{error||'Iniciando sesión…'}</p>{error&&<a href="/">Ir al inicio de sesión</a>}</main>;
 }
-

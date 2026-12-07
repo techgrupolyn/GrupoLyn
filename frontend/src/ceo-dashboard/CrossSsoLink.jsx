@@ -12,4 +12,3 @@ export default function CrossSsoLink({href,label='Club LYN ↗',home=false}){
  if(home&&!status?.enabled)return null;
  return <span><a href={href||status?.peerOrigin||'#'} target="_blank" rel="noopener noreferrer" title="Se abre en una pestaña nueva" onClick={open} aria-disabled={busy} className="inline-block p-2 text-xs underline">{busy?'Abriendo…':label}</a>{error&&<p role="alert" className="text-xs text-red-300">{error}</p>}</span>;
 }
-

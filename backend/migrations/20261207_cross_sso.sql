@@ -21,4 +21,3 @@ alter table cross_sso.control enable row level security;
 alter table cross_sso.codes enable row level security;
 alter table cross_sso.audit enable row level security;
 alter table cross_sso.rate_events enable row level security;
-

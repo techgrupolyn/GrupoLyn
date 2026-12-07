@@ -20,4 +20,3 @@ export function createAgentCrossSso(options:{pool:Pool;readSession:(req:Request)
   createSession:async(id:string)=>{const user=await resolve(id);return user?{usuario:user,token:options.createToken(user)}:null;}
  });
 }
-

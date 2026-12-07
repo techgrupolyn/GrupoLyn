@@ -28,4 +28,3 @@ export async function receiveCrossSso({acceptSession,host=window,fetcher=fetch,g
  await acceptSession(result.session);
  host.location.replace(localSsoPath(result.path));
 }
-

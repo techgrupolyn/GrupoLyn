@@ -19,4 +19,3 @@ const sample=examples.find(x=>x.value.estado==='ok').value;
 const invalid=[{...sample,precio:0},{...sample,lineas:sample.lineas.map((l,i)=>i?l:{...l,cantidad:NaN})},{...sample,lineas:sample.lineas.map((l,i)=>i?l:{...l,ampliacion_estado:'inventado'})}];
 for(const value of invalid){let refused=false;try{valid(value);}catch{refused=true;}if(!refused)throw Error('budget-contract-negative-case');}
 console.log(JSON.stringify({contract:'presupuestos-v1',examples:examples.length,negativeCases:invalid.length,manifest:true,ok:true}));
-
