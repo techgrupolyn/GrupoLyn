@@ -35,17 +35,27 @@ function replaceName(text:string,name:string){
  return text;
 }
 const negative=(s:string)=>/\b(no\s+(?:(?:esta|estan|va|van)\s+incluid[oa]s?|(?:se\s+)?incluy[ea]n?|lleva[n]?|viene[n]?)|excluid[oa]s?)\b/u.test(fold(s));
+// A fragment can lose its negation when quoted (e.g. “tasas de licencia”).
+// A line with conflicting language can still be presented as a partial match.
+const negatedExclusion = (s: string) => /\bno\s+(?:(?:esta[n]?|queda[n]?|se|ha[n]? sido)\s+)?(?:excluid[oa]s?|excluy[ea]n?)\b/u.test(fold(s));
+const hasExclusion = (s: string) => negative(s) || /\b(?:excluy[ea]n?|no\s+incluid[oa]s?)\b/u.test(fold(s));
+
 export function validateBudgetGeneration(raw:unknown,lines:Line[],totals:Total[]):BudgetGeneration{
  const a=raw as BudgetGeneration|null;
  if(!a||!['incluido','pendiente_aprobacion','coincidencia_parcial','no_encontrado','excluido_en_presupuesto','aclaracion'].includes(a.resultado)||typeof a.respuesta!=='string'||a.respuesta.length>6000||a.respuesta.trim().split(/\s+/u).length>150||!Array.isArray(a.lineas)||a.lineas.length>30)throw Error('budget-answer-schema');
+ if(Object.keys(a).some(k=>!['resultado','respuesta','lineas'].includes(k)) ||
+    a.lineas.some(c=>!c || typeof c!=='object' || Object.keys(c).some(k=>k!=='linea_id' && k!=='cita')))throw Error('budget-answer-schema');
  const cited=a.lineas.map(c=>lines.find(l=>l.linea_id===c?.linea_id));
  for(let i=0;i<a.lineas.length;i++){const c=a.lineas[i],l=cited[i];if(!l||typeof c.cita!=='string'||!c.cita.trim()||!l.descripcion.includes(c.cita)||c.cita!==l.descripcion&&c.cita.trim().split(/\s+/u).length<3)throw Error('budget-answer-citation');}
  if(['incluido','pendiente_aprobacion','coincidencia_parcial','excluido_en_presupuesto'].includes(a.resultado)&&(!cited.length||!a.respuesta.trim()))throw Error('budget-answer-line-required');
  if(['no_encontrado','aclaracion'].includes(a.resultado)&&(a.lineas.length||a.respuesta.trim()))throw Error('budget-answer-fixed-text');
  if(a.resultado==='incluido'&&cited.some(l=>l!.ampliacion_estado==='pendiente'||!totals.some(t=>t.codigo===l!.codigo&&t.unidad===l!.unidad&&t.cantidad>0)))throw Error('budget-answer-not-effective');
  if(a.resultado==='pendiente_aprobacion'&&(cited.some(l=>l!.ampliacion_estado!=='pendiente')||cited.some(l=>lines.some(o=>o.codigo===l!.codigo&&o.unidad===l!.unidad&&o.ampliacion_estado!=='pendiente'))))throw Error('budget-answer-not-pending-only');
- if(a.resultado==='excluido_en_presupuesto'&&!a.lineas.some((c,i)=>negative(c.cita)&&cited[i]!.ampliacion_estado!=='pendiente'))throw Error('budget-answer-no-exclusion');
- if(a.resultado!=='excluido_en_presupuesto'&&negative(a.respuesta))throw Error('budget-answer-negative');
+ if(a.resultado==='incluido' && cited.some(l=>hasExclusion(l!.descripcion)))throw Error('budget-answer-conflicting-evidence');
+ if(a.resultado==='excluido_en_presupuesto' && a.lineas.some((c,i)=>
+   !hasExclusion(c.cita) || negatedExclusion(cited[i]!.descripcion) || cited[i]!.ampliacion_estado==='pendiente'
+ ))throw Error('budget-answer-no-exclusion');
+ if(a.resultado!=='excluido_en_presupuesto'&&hasExclusion(a.respuesta))throw Error('budget-answer-negative');
  if(/[$€£]|\b(?:EUR|USD|euros?|d[oó]lares?|precio|coste|importe)\b/iu.test(a.respuesta)||/https?:\/\/|<\/?(?:script|iframe)|\]\(/iu.test(a.respuesta))throw Error('budget-answer-sensitive');
  const numbers=(s:string)=>s.match(/-?\d+(?:[.,]\d+)?/gu)||[];
  const allowed=new Set(numbers(cited.map(l=>`${l!.descripcion} ${l!.cantidad} ${l!.unidad} ${l!.ampliacion_numero??''}`).join(' ')+' '+totals.filter(t=>cited.some(l=>l!.codigo===t.codigo&&l!.unidad===t.unidad)).map(t=>`${t.cantidad} ${t.unidad}`).join(' ')).map(n=>n.replace(',','.')));
@@ -71,7 +81,7 @@ incluido: cita una línea de base vigente o ampliación aprobada con total por c
 pendiente_aprobacion: solo si las únicas líneas que lo nombran están pendientes. No afirmes incluido: explica que aparece en esa ampliación, pendiente de aprobación, y que hasta entonces no forma parte del presupuesto vigente.
 coincidencia_parcial: candidatas ambiguas o total cero/negativo. Cítalas y deriva al PMC, sin afirmar inclusión.
 no_encontrado: no hay línea, respuesta vacía y lineas vacías. No encontrar no demuestra exclusión. aclaracion: igual, texto vacío.
-excluido_en_presupuesto: solo negación literal escrita en una línea confirmada, con cita literal.
+excluido_en_presupuesto: cada cita debe contener la exclusión literal de una línea confirmada. Para incluido, no recortes la negación de la descripción. Ante evidencia mixta, usa coincidencia_parcial y deriva al PMC.
 Nunca deduzcas no incluido, no se incluye, no lleva o excluido por ausencia. No des precios, costes o datos personales. Cita solo IDs del bloque y fragmentos contiguos literales de descripción (completos o al menos tres palabras). Máximo 150 palabras. No nombres el proyecto, el archivo o su fecha: el backend añade la fuente y el origen.`;
 export const BUDGET_MODEL_SCHEMA={type:'object',properties:{resultado:{type:'string',enum:['incluido','pendiente_aprobacion','coincidencia_parcial','no_encontrado','excluido_en_presupuesto','aclaracion']},respuesta:{type:'string'},lineas:{type:'array',items:{type:'object',properties:{linea_id:{type:'string'},cita:{type:'string'}},required:['linea_id','cita'],additionalProperties:false}}},required:['resultado','respuesta','lineas'],additionalProperties:false};
 const xml=(s:unknown)=>String(s).replace(/&/gu,'&amp;').replace(/</gu,'&lt;').replace(/>/gu,'&gt;').replace(/"/gu,'&quot;');
