@@ -7,12 +7,12 @@
 // Apagado por defecto: sin CAPTACION_WHATSAPP_ENABLED=true y CLICKUP_API_TOKEN, los receptores responden 404 y no
 // arranca ningún proceso.
 import pg, { type Pool } from 'pg';
-import { crearAlertaTech } from './alertas.ts';
+import { crearAlertaTech, type Alertar } from './alertas.ts';
 import { crearCiclo, type OpcionesCiclo } from './ciclos.ts';
 import { crearClienteClickUp, type ClienteClickUp } from './clickup.ts';
 import { crearEnviador, type Enviar } from './cloud-api.ts';
 import { configCaptacionDesdeEnv } from './config.ts';
-import { barrer, procesarAvisos, procesarCopias, procesarInbox } from './proceso.ts';
+import { barrer, procesarAtrasados, procesarAvisos, procesarCopias, procesarInbox } from './proceso.ts';
 import { crearRouterWebhooks } from './rutas.ts';
 import { crearVigilante, type Vigilante } from './vigilante.ts';
 
@@ -41,12 +41,13 @@ export function crearPoolCaptacion(connectionString: string): Pool {
   });
 }
 
-export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = process.env, deps: { clickup?: ClienteClickUp; enviar?: Enviar | null; vigilante?: Vigilante } = {}) {
+export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = process.env, deps: { clickup?: ClienteClickUp; enviar?: Enviar | null; vigilante?: Vigilante; alertar?: Alertar } = {}) {
   const config = configCaptacionDesdeEnv(env);
   const minutosBarrido = Number(env.CAPTACION_BARRIDO_MINUTOS || 5);
   const clickup = config ? deps.clickup ?? crearClienteClickUp(config.clickup) : null;
   const enviar = deps.enviar !== undefined ? deps.enviar : config?.cloud ? crearEnviador(config.cloud) : null;
-  const vigilante = deps.vigilante ?? crearVigilante({ pool, alertar: crearAlertaTech(env) });
+  const alertar = deps.alertar ?? crearAlertaTech(env);
+  const vigilante = deps.vigilante ?? crearVigilante({ pool, alertar });
   // Latido: cada ciclo informa al vigilante al terminar, fallar o abortarse.
   const latido: OpcionesCiclo = { alTerminar: (r) => void vigilante.fin(r).catch((e) => console.error('[captacion] Vigilante:', (e as Error).message)) };
 
@@ -54,6 +55,7 @@ export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = pro
     if (!config) return;
     while (!signal.aborted && (await procesarAvisos(pool, config, enviar)) > 0) { /* siguiente lote */ }
     while (!signal.aborted && (await procesarCopias(pool, config, enviar)) > 0) { /* siguiente lote */ }
+    while (!signal.aborted && (await procesarAtrasados(pool, config, enviar, alertar)) > 0) { /* siguiente lote */ }
   }, latido);
   const inbox = crearCiclo('bandeja de ClickUp', async (signal) => {
     if (!clickup) return;

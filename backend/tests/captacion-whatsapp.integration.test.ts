@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { ClienteClickUp, Tarea } from '../captacion-whatsapp/clickup.ts';
 import { ErrorCloud, type Enviar } from '../captacion-whatsapp/cloud-api.ts';
 import type { ConfigCaptacion } from '../captacion-whatsapp/config.ts';
-import { aplicarEstados, aplicarWebhookClickUp, barrer, procesarAvisos, procesarCopias } from '../captacion-whatsapp/proceso.ts';
+import { aplicarEstados, aplicarWebhookClickUp, barrer, procesarAtrasados, procesarAvisos, procesarCopias } from '../captacion-whatsapp/proceso.ts';
 import { ensureCaptacionWhatsApp } from '../captacion-whatsapp/schema.ts';
 import { crearVigilante } from '../captacion-whatsapp/vigilante.ts';
 
@@ -19,7 +19,7 @@ const ETAPA = { id: 'f-etapa', name: 'ETAPA_CRM', type: 'drop_down', type_config
 
 const config: ConfigCaptacion = {
   clickup: { token: 'pk', lista: '901211441576', campoEtapa: 'ETAPA_CRM', etapaEspera: 'e1 EN ESPERA', campoTelefono: 'contact_phone_number', campoPresupuesto: 'Presupuesto formulario', webhookSecret: 's' },
-  cloud: { token: 't', versionApi: 'v23.0', plantilla: 'aviso_llamada', idioma: 'es_ES', appSecret: 's', verifyToken: 'v', parametros: [], plantillaCopia: null },
+  cloud: { token: 't', versionApi: 'v23.0', plantilla: 'aviso_llamada', idioma: 'es_ES', appSecret: 's', verifyToken: 'v', parametros: [], plantillaCopia: null, plantillaAtrasados: null },
   remitentes: { umbral: 100000, alto: { clave: 'alto', nombre: 'Ernesto', numeroId: 'n-ernesto', telefonoLlamada: '+34 865 60 83 43', copiaA: '+34865608343' }, base: { clave: 'base', nombre: 'Victor', numeroId: 'n-victor', telefonoLlamada: '+34 865 45 61 34', copiaA: '+34865456134' } },
   horario: null,
   caducidadMinutos: 720,
@@ -129,6 +129,109 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
     await segundo.fin({ nombre: ciclos[0], ok: true, colgado: false, error: null, inicio: new Date(t), fin: new Date(t) });
     expect(alertas).toEqual([expect.stringMatching(/recuperad/i)]);
     expect((await estado()).alerta_abierta_en).toBeNull();
+  });
+
+  describe('leads atrasados (más de 2 h en espera sin aviso por una incidencia)', () => {
+    const HORA = 3_600_000;
+    const conLista: ConfigCaptacion = { ...config, cloud: { ...config.cloud!, plantillaCopia: 'copia', plantillaAtrasados: 'captacion_leads_atrasados' } };
+    const capturar = () => { const alertas: string[] = []; return { alertas, alertar: async (t: string) => { alertas.push(t); } }; };
+
+    it('CA-5/CA-8: no reciben el WhatsApp; Tech LyN y el comercial reciben la lista con enlaces de ClickUp, una sola vez', async () => {
+      await barrer(pool, clickup);   // línea base vacía
+      // Entró hace 3 h y el barrido lo descubre ahora (la caída se tragó el webhook)…
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA, nombre: 'Ana Mir' });
+      await barrer(pool, clickup);
+      // …y otro cuyo webhook de hace 3 h se procesa ahora.
+      tareas.set('tarde2', { etapa: 'o1', telefono: '612345679', actualizada: Date.now() - 3 * HORA });
+      await aplicarWebhookClickUp(pool, clickup, cambio('tarde2', 'h1', Date.now() - 3 * HORA, 'o2', 'o1'));
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.lista' });
+      await procesarAvisos(pool, conLista, enviar);
+      expect(enviar).not.toHaveBeenCalled();
+      expect(await avisos()).toEqual([
+        expect.objectContaining({ clickup_task_id: 'tarde', estado: 'no_enviado', motivo: expect.stringMatching(/^atrasado:/) }),
+        expect.objectContaining({ clickup_task_id: 'tarde2', estado: 'no_enviado', motivo: expect.stringMatching(/^atrasado:/) }),
+      ]);
+
+      const { alertas, alertar } = capturar();
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(alertas[0]).toContain('https://app.clickup.com/t/tarde');
+      expect(alertas[0]).toContain('https://app.clickup.com/t/tarde2');
+      expect(alertas[0]).toContain('Victor');
+      expect(alertas[0]).not.toMatch(/612|Ana Mir/);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['2', 'https://app.clickup.com/t/tarde · https://app.clickup.com/t/tarde2'], 'captacion_leads_atrasados');
+
+      // Otra vuelta (o un reinicio): no se repite nada.
+      await pool.query('UPDATE captacion_whatsapp_avisos SET atrasado_siguiente_intento = NOW()');
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect((await pool.query('SELECT atrasado_estado FROM captacion_whatsapp_avisos ORDER BY id')).rows).toEqual([{ atrasado_estado: 'avisado' }, { atrasado_estado: 'avisado' }]);
+    });
+
+    it('CA-6: el que lleva 1 h 50 min sí recibe el aviso y el comercial la copia; no va a la lista', async () => {
+      await barrer(pool, clickup);
+      tareas.set('justo', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 110 * 60_000 });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conLista, enviar);
+      await procesarCopias(pool, conLista, enviar);
+      expect(enviar).toHaveBeenCalledWith('+34612345678', 'n-victor', []);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['Lead justo', '+34612345678'], 'copia');
+      const { alertas, alertar } = capturar();
+      expect(await procesarAtrasados(pool, conLista, enviar, alertar)).toBe(0);
+      expect(alertas).toEqual([]);
+    });
+
+    it('esperar por el horario no es atrasarse: el que entró a las 19:00 y esperó la noche sale a las 7:00', async () => {
+      await barrer(pool, clickup);
+      tareas.set('noche', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await aplicarWebhookClickUp(pool, clickup, cambio('noche', 'h1', Date.now() - 3 * HORA, 'o2', 'o1'));
+      await pool.query(`UPDATE captacion_whatsapp_avisos SET motivo = 'fuera_de_horario: se enviará al abrir la franja de envío'`);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conLista, enviar);
+      expect(enviar).toHaveBeenCalledWith('+34612345678', 'n-victor', []);
+    });
+
+    it('fuera de horario, Tech LyN recibe la lista al momento y el comercial espera a que abra la franja', async () => {
+      await barrer(pool, clickup);
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.lista' });
+      await procesarAvisos(pool, conLista, enviar);
+      const { alertas, alertar } = capturar();
+      await procesarAtrasados(pool, { ...conLista, horario: { desde: 0, hasta: 0 } }, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(enviar).not.toHaveBeenCalled();
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['1', 'https://app.clickup.com/t/tarde'], 'captacion_leads_atrasados');
+      expect(alertas).toHaveLength(1);
+    });
+
+    it('sin plantilla de atrasados, Tech LyN recibe la lista y se le pide reenviarla; si el WhatsApp al comercial falla, también avisa', async () => {
+      await barrer(pool, clickup);
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockRejectedValue(new ErrorCloud('HTTP 400 · código 132001 · plantilla inexistente para +34612345678', false, '132001'));
+      await procesarAvisos(pool, config, enviar);
+      const sinPlantilla = capturar();
+      await procesarAtrasados(pool, config, enviar, sinPlantilla.alertar);
+      expect(enviar).not.toHaveBeenCalled();
+      expect(sinPlantilla.alertas).toEqual([expect.stringMatching(/reenvi/i)]);
+
+      tareas.set('tarde2', { etapa: 'o1', telefono: '612345679', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      await procesarAvisos(pool, conLista, enviar);
+      const falla = capturar();
+      await procesarAtrasados(pool, conLista, enviar, falla.alertar);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect(falla.alertas).toHaveLength(2);
+      expect(falla.alertas[1]).toMatch(/no se pudo avisar/i);
+      expect(falla.alertas[1]).toContain('https://app.clickup.com/t/tarde2');
+      expect(falla.alertas.join(' ')).not.toContain('612');
+      expect((await pool.query(`SELECT atrasado_estado FROM captacion_whatsapp_avisos WHERE clickup_task_id = 'tarde2'`)).rows).toEqual([{ atrasado_estado: 'fallido' }]);
+    });
   });
 
   it('Lead nuevo en espera: recibe la plantilla aprobada y queda registrado como enviado', async () => {

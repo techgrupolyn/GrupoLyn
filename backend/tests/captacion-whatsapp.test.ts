@@ -61,6 +61,8 @@ describe('configuración', () => {
     expect(c.remitentes.base.copiaA).toBe('+34865456134');
     expect(c.remitentes.alto.copiaA).toBe('+34600112233');
     expect(configCaptacionDesdeEnv(base)!.cloud!.plantillaCopia).toBeNull();
+    expect(configCaptacionDesdeEnv(base)!.cloud!.plantillaAtrasados).toBeNull();
+    expect(configCaptacionDesdeEnv({ ...base, CAPTACION_WHATSAPP_PLANTILLA_ATRASADOS: ' captacion_leads_atrasados ' })!.cloud!.plantillaAtrasados).toBe('captacion_leads_atrasados');
     expect(() => configCaptacionDesdeEnv({ ...base, CAPTACION_WHATSAPP_REMITENTE_BASE_COPIA: 'abc' })).toThrow(/BASE_COPIA/);
     expect(nombreParaCopia('Ana Mir - LLAMAR 11/11 - 17.00 H')).toBe('Ana Mir');
     expect(nombreParaCopia('Dori_Campillo')).toBe('Dori Campillo');

@@ -4,12 +4,14 @@
 //   barrer            leads en e1 según ClickUp → entradas que no llegaron por webhook, y salidas
 //   procesarAvisos    avisos pendientes → teléfono, horario, envío de la plantilla con reintentos
 //   procesarCopias    avisos enviados → copia al WhatsApp del comercial (a quién se escribió), con reintentos
+//   procesarAtrasados avisos que llegaron tarde (incidencia) → lista con enlaces de ClickUp a Tech LyN y al comercial
 //   aplicarEstados    webhooks de estado de Meta → entregado, leído o fallido
 //
 // Nada de esto modifica el lead en ClickUp ni bloquea su avance: un aviso fallido solo queda registrado.
 import type { Pool } from 'pg';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import { notifyTech } from '../netelip/processing.ts';
+import { sinDatosPersonales, type Alertar } from './alertas.ts';
 import { InvalidPhone, toE164 } from '../netelip/phone.ts';
 import { cambiosDeEtapa, mismaEtapa, type ClienteClickUp, type Tarea, type WebhookClickUp } from './clickup.ts';
 import { ErrorCloud, type Enviar, type EstadoMeta } from './cloud-api.ts';
@@ -23,6 +25,12 @@ const INBOX_MAX_INTENTOS = 10;
 export const ESPERAS_REINTENTO_SEGUNDOS = [60, 300, 900];
 const ESPERA_FUERA_DE_HORARIO_MS = 10 * 60_000;
 const ESPERA_SIN_CLOUD_MS = 5 * 60_000;
+/** Un aviso que nunca se intentó y lleva más de esto desde la entrada en e1 llega tarde: no se manda al lead. */
+export const ATRASO_MAXIMO_MS = 2 * 3_600_000;
+const ATRASADOS_POR_MENSAJE = 10;   // los enlaces van en una variable de la plantilla (sin saltos de línea)
+const enlaceClickUp = (taskId: string) => `https://app.clickup.com/t/${taskId}`;
+/** UPDATE … RETURNING no respeta el ORDER BY de la subconsulta: devuelve las filas en el orden del disco. */
+const porId = <T extends { id: string }>(filas: T[]) => filas.sort((a, b) => Number(a.id) - Number(b.id));
 
 const fechaTarea = (t: Tarea, ...extra: (string | number | undefined)[]) =>
   new Date(Math.max(...[t.date_updated, ...extra].map(Number).filter(Number.isFinite), 0));
@@ -118,7 +126,11 @@ export async function barrer(pool: Db, clickup: ClienteClickUp, ahora = new Date
     // Fecha: la mayor entre el inicio del barrido y la última actualización de la tarea (reloj de ClickUp), para
     // que el webhook de esta misma entrada, si llega después, cuente como la misma solicitud.
     const fecha = fechaTarea(tarea, inicio.getTime());
-    const r = await registrarEntrada(pool, { taskId: tarea.id, solicitud: `barrido:${tarea.id}:${fecha.getTime()}`, origen: 'barrido', fecha, lead: await clickup.lead(tarea) });
+    // Cuándo entró de verdad: la última actualización de la tarea (si después la tocaron, sale más tarde y como mucho
+    // se manda un aviso que podía ir en la lista, nunca al revés).
+    const actualizada = fechaTarea(tarea);
+    const estimada = actualizada.getTime() > 0 && actualizada < inicio ? actualizada : null;
+    const r = await registrarEntrada(pool, { taskId: tarea.id, solicitud: `barrido:${tarea.id}:${fecha.getTime()}`, origen: 'barrido', fecha, estimada, lead: await clickup.lead(tarea) });
     if (r === 'nueva') nuevas++;
   }
   let salidas = 0;
@@ -160,7 +172,7 @@ export function esLeadDePrueba(nombre: string | null | undefined): boolean {
   return /no\s*usar/.test(texto) || /(^|[^a-z])prueba([^a-z]|$)/.test(texto);
 }
 
-type FilaAviso = { id: string; clickup_task_id: string; entrada_en: Date; lead_nombre: string | null; telefono_original: string | null; presupuesto: string | null; intentos: number };
+type FilaAviso = { id: string; clickup_task_id: string; entrada_en: Date; entrada_estimada_en: Date | null; lead_nombre: string | null; telefono_original: string | null; presupuesto: string | null; intentos: number; motivo: string | null };
 
 /** Envía los avisos pendientes. Devuelve cuántos se trataron. */
 export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: Enviar | null, ahora = new Date(), limite = 10): Promise<number> {
@@ -168,13 +180,13 @@ export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: 
     `UPDATE captacion_whatsapp_avisos SET siguiente_intento = NOW() + INTERVAL '5 minutes'
      WHERE id IN (SELECT id FROM captacion_whatsapp_avisos WHERE estado = 'pendiente' AND siguiente_intento <= NOW()
                   ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING id, clickup_task_id, entrada_en, lead_nombre, telefono_original, presupuesto, intentos`, [limite]);
+     RETURNING id, clickup_task_id, entrada_en, entrada_estimada_en, lead_nombre, telefono_original, presupuesto, intentos, motivo`, [limite]);
   const actualizar = (id: string, sql: string, params: unknown[]) =>
     pool.query(`UPDATE captacion_whatsapp_avisos SET ${sql}, actualizado_en = NOW() WHERE id = $1`, [id, ...params]);
   const esperar = (id: string, ms: number, motivo: string) =>
     actualizar(id, 'siguiente_intento = $2, motivo = $3', [new Date(ahora.getTime() + ms), motivo]);
 
-  for (const aviso of rows) {
+  for (const aviso of porId(rows)) {
     // Modo QA: con lista de teléfonos permitidos, las tareas de prueba sí se procesan (la lista ya protege).
     if (!config.soloTelefonos && esLeadDePrueba(aviso.lead_nombre)) {
       await actualizar(aviso.id, `estado = 'no_enviado', motivo = $2`, ['prueba: tarea de prueba del equipo («NO USAR» o «prueba» en el nombre)']);
@@ -188,6 +200,19 @@ export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: 
     if (config.soloTelefonos && !config.soloTelefonos.includes(telefono.e164)) {
       await actualizar(aviso.id, `estado = 'no_enviado', telefono_e164 = $2, motivo = $3`,
         [telefono.e164, 'qa: el teléfono no está en CAPTACION_WHATSAPP_SOLO_TELEFONOS']);
+      continue;
+    }
+    // Llega tarde por una incidencia (nunca se intentó: ni reintentos ni espera por horario o configuración): no se le
+    // escribe al lead; va en la lista de atrasados a Tech LyN y al comercial (procesarAtrasados).
+    const entrada = aviso.entrada_estimada_en ?? aviso.entrada_en;
+    if (aviso.intentos === 0 && aviso.motivo === null && ahora.getTime() - entrada.getTime() > ATRASO_MAXIMO_MS) {
+      const comercial = elegirRemitente(aviso.presupuesto, config.remitentes);
+      const destino = config.cloud?.plantillaAtrasados && comercial.numeroId && comercial.copiaA
+        && (!config.soloTelefonos || config.soloTelefonos.includes(comercial.copiaA)) ? comercial.copiaA : null;
+      await actualizar(aviso.id, `estado = 'no_enviado', telefono_e164 = $2, motivo = $3, remitente = $4, remitente_numero_id = $5, atrasado_en = $6,
+        atrasado_destino = $7, atrasado_estado = CASE WHEN $7::text IS NULL THEN NULL ELSE 'pendiente' END, atrasado_siguiente_intento = $6`,
+        [telefono.e164, `atrasado: ${Math.round((ahora.getTime() - entrada.getTime()) / 60_000)} min en espera sin aviso por una incidencia; va en la lista al comercial`,
+          comercial.nombre, comercial.numeroId, ahora, destino]);
       continue;
     }
     if (ahora.getTime() - aviso.entrada_en.getTime() > config.caducidadMinutos * 60_000) {
@@ -267,7 +292,7 @@ export async function procesarCopias(pool: Db, config: ConfigCaptacion, enviar: 
   const actualizar = (id: string, sql: string, params: unknown[]) =>
     pool.query(`UPDATE captacion_whatsapp_avisos SET ${sql}, actualizado_en = NOW() WHERE id = $1`, [id, ...params]);
 
-  for (const copia of rows) {
+  for (const copia of porId(rows)) {
     const intento = copia.copia_intentos + 1;
     try {
       const { wamid } = await enviar(copia.copia_destino, copia.remitente_numero_id, [nombreParaCopia(copia.lead_nombre), copia.telefono_e164], plantilla);
@@ -286,6 +311,71 @@ export async function procesarCopias(pool: Db, config: ConfigCaptacion, enviar: 
     }
   }
   return rows.length;
+}
+
+// --- Leads atrasados ------------------------------------------------------------------------------
+
+type FilaAtrasado = { id: string; clickup_task_id: string; remitente: string | null; remitente_numero_id: string | null; atrasado_destino: string | null; atrasado_intentos: number };
+
+/**
+ * Leads que llegaron tarde por una incidencia (más de 2 h sin aviso): no reciben el WhatsApp y alguien tiene que
+ * llamarlos. Manda a Tech LyN la lista con sus enlaces de ClickUp (una sola vez por lead) y al comercial la plantilla
+ * de atrasados, por el mismo WhatsApp que las copias, en su franja horaria y con reintentos. Sin teléfonos ni nombres
+ * de leads: solo enlaces. Devuelve cuántos se trataron.
+ */
+export async function procesarAtrasados(pool: Db, config: ConfigCaptacion, enviar: Enviar | null, alertar: Alertar, ahora = new Date(), limite = 50): Promise<number> {
+  // 1. Tech LyN: se marca antes de avisar (como mucho una vez; si la alerta no sale, queda en el log).
+  const { rows: nuevos } = await pool.query<FilaAtrasado>(
+    `UPDATE captacion_whatsapp_avisos SET atrasado_tech_en = NOW()
+     WHERE id IN (SELECT id FROM captacion_whatsapp_avisos WHERE atrasado_en IS NOT NULL AND atrasado_tech_en IS NULL
+                  ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+     RETURNING id, clickup_task_id, remitente, remitente_numero_id, atrasado_destino, atrasado_intentos`, [limite]);
+  if (nuevos.length) {
+    const grupos = new Map<string, string[]>();
+    for (const f of porId(nuevos)) {
+      const clave = `${f.remitente ?? 'sin comercial'} ${f.atrasado_destino ? '(se le avisa por WhatsApp)' : '(no se le puede avisar por WhatsApp: reenviádselo)'}`;
+      grupos.set(clave, [...(grupos.get(clave) ?? []), enlaceClickUp(f.clickup_task_id)]);
+    }
+    await alertar([`🕑 Captación: ${nuevos.length} lead(s) llevan más de 2 h en espera sin aviso automático por una incidencia. No se les envía el WhatsApp: hay que llamarlos.`,
+      ...[...grupos].map(([clave, enlaces]) => `• ${clave}:\n${enlaces.join('\n')}`)].join('\n'));
+  }
+
+  // 2. Comercial: plantilla de atrasados, con varios enlaces por mensaje.
+  const plantilla = config.cloud?.plantillaAtrasados;
+  if (!enviar || !plantilla || !dentroDeHorario(config.horario, ahora)) return nuevos.length;
+  const { rows } = await pool.query<FilaAtrasado>(
+    `UPDATE captacion_whatsapp_avisos SET atrasado_siguiente_intento = NOW() + INTERVAL '5 minutes'
+     WHERE id IN (SELECT id FROM captacion_whatsapp_avisos WHERE atrasado_estado = 'pendiente' AND atrasado_siguiente_intento <= NOW()
+                  ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+     RETURNING id, clickup_task_id, remitente, remitente_numero_id, atrasado_destino, atrasado_intentos`, [limite]);
+  const grupos = new Map<string, FilaAtrasado[]>();
+  for (const f of porId(rows)) {
+    const clave = `${f.atrasado_destino}|${f.remitente_numero_id}`;
+    grupos.set(clave, [...(grupos.get(clave) ?? []), f]);
+  }
+  for (const filas of grupos.values()) {
+    for (let i = 0; i < filas.length; i += ATRASADOS_POR_MENSAJE) {
+      const lote = filas.slice(i, i + ATRASADOS_POR_MENSAJE);
+      const ids = lote.map((f) => f.id);
+      const enlaces = lote.map((f) => enlaceClickUp(f.clickup_task_id));
+      const intento = Math.max(...lote.map((f) => f.atrasado_intentos)) + 1;
+      try {
+        await enviar(lote[0].atrasado_destino!, lote[0].remitente_numero_id!, [String(lote.length), enlaces.join(' · ')], plantilla);
+        await pool.query(`UPDATE captacion_whatsapp_avisos SET atrasado_estado = 'avisado', atrasado_intentos = $2, atrasado_avisado_en = $3, actualizado_en = NOW()
+          WHERE id = ANY($1::bigint[])`, [ids, intento, ahora]);
+      } catch (error) {
+        const reintentable = !(error instanceof ErrorCloud) || error.reintentable;
+        if (reintentable && intento <= ESPERAS_REINTENTO_SEGUNDOS.length) {
+          await pool.query(`UPDATE captacion_whatsapp_avisos SET atrasado_intentos = $2, atrasado_siguiente_intento = $3, actualizado_en = NOW() WHERE id = ANY($1::bigint[])`,
+            [ids, intento, new Date(ahora.getTime() + ESPERAS_REINTENTO_SEGUNDOS[intento - 1] * 1000)]);
+        } else {
+          await pool.query(`UPDATE captacion_whatsapp_avisos SET atrasado_estado = 'fallido', atrasado_intentos = $2, actualizado_en = NOW() WHERE id = ANY($1::bigint[])`, [ids, intento]);
+          await alertar(`⚠️ Captación: no se pudo avisar por WhatsApp a ${lote[0].remitente ?? 'el comercial'} de ${lote.length} lead(s) atrasado(s) (${sinDatosPersonales((error as Error).message).slice(0, 200)}). Reenviádselo:\n${enlaces.join('\n')}`);
+        }
+      }
+    }
+  }
+  return nuevos.length + rows.length;
 }
 
 // --- Estados de Meta -----------------------------------------------------------------------------
