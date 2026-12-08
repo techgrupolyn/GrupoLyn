@@ -60,6 +60,33 @@ describe('budget source selection and prompt v1.2',()=>{
   const result=await askBudgetAgent({...query,question:'¿Cuántos m2 de tabique de pladur tiene Proyecto ficticio?'},f.deps);
   expect(result.answer).toContain('Total vigente: 15 m2');expect(result.answer).not.toContain('10 m2');expect(result.budget.lines).toHaveLength(2);expect(f.logs[0].lineasCitadas).toHaveLength(2);
  });
+ it('does not use part of a negative line as affirmative evidence, even with a positive total',async()=>{
+  const payload=structuredClone(examples[1].value);
+  payload.lineas[0].descripcion='No incluye tasas de licencia de obra';
+  const output={resultado:'incluido',respuesta:'Constan las tasas de licencia.',lineas:[{linea_id:payload.lineas[0].linea_id,cita:'tasas de licencia de obra'}]};
+  const f=setup(payload,[output,output]);
+  const result=await askBudgetAgent({...query,question:'¿Proyecto ficticio incluye tasas de licencia?'},f.deps);
+  expect(f.generate).toHaveBeenCalledTimes(2);
+  expect(result.budget.result).toBe('rechazada');
+  expect(result.budget.lines).toEqual([]);
+  expect(result.derivationRole).toBe('PMC');
+ });
+ it('rejects undocumented fields before saving model citations in the budget registry',()=>{
+  const p=examples[1].value;
+  for(const output of [{...defaultAnswer,extra:'unexpected'}, {...defaultAnswer,lineas:[{...defaultAnswer.lineas[0],extra:'unexpected'}]}]){
+   expect(()=>validateBudgetGeneration(output,p.lineas,p.totales)).toThrow('budget-answer-schema');
+  }
+ });
+ it('requires an explicit confirmed exclusion for each cited line',()=>{
+  const payload=structuredClone(examples[1].value);
+  payload.lineas[0].descripcion='No incluye tasas de licencia de obra';
+  const cita={linea_id:payload.lineas[0].linea_id,cita:payload.lineas[0].descripcion};
+  const output={resultado:'excluido_en_presupuesto',respuesta:'La partida indica una exclusión.',lineas:[cita]};
+  expect(validateBudgetGeneration(output,payload.lineas,payload.totales)).toEqual(output);
+  expect(()=>validateBudgetGeneration({...output,lineas:[cita,defaultAnswer.lineas[1]]},payload.lineas,payload.totales)).toThrow();
+  payload.lineas[0].descripcion='El suministro no está excluido de la obra';
+  expect(()=>validateBudgetGeneration({...output,lineas:[{...cita,cita:'excluido de la obra'}]},payload.lineas,payload.totales)).toThrow();
+ });
  it('cites base and approved origin, uses the authoritative total and logs only IDs/reference',async()=>{
   const f=setup();const result=await askBudgetAgent(query,f.deps);
   expect(result.budget.source).toBe('clublyn');expect(result.answer).toContain('15 m2');expect(result.budget.footer).toContain('presupuesto vigente de Club LYN');
