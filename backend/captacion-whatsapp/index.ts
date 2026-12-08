@@ -53,7 +53,7 @@ export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = pro
 
   const avisos = crearCiclo('envío de avisos', async (signal) => {
     if (!config) return;
-    while (!signal.aborted && (await procesarAvisos(pool, config, enviar)) > 0) { /* siguiente lote */ }
+    while (!signal.aborted && (await procesarAvisos(pool, config, enviar, new Date(), 10, alertar)) > 0) { /* siguiente lote */ }
     while (!signal.aborted && (await procesarCopias(pool, config, enviar)) > 0) { /* siguiente lote */ }
     while (!signal.aborted && (await procesarAtrasados(pool, config, enviar, alertar)) > 0) { /* siguiente lote */ }
   }, latido);

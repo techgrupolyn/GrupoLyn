@@ -87,6 +87,10 @@ export async function ensureCaptacionWhatsApp(pool: Consultable): Promise<void> 
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_intentos INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_siguiente_intento TIMESTAMPTZ;
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_avisado_en TIMESTAMPTZ;
+    -- Sin duplicados tras un reinicio (07/12/2026): se marca justo antes de llamar a Meta y se borra con la respuesta.
+    -- Si al volver a cogerlo sigue marcado, el proceso cayó a mitad: puede haber salido o no, así que no se reenvía.
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS envio_en_curso_en TIMESTAMPTZ;
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS copia_en_curso_en TIMESTAMPTZ;
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_atrasados ON captacion_whatsapp_avisos(id) WHERE atrasado_en IS NOT NULL AND (atrasado_tech_en IS NULL OR atrasado_estado = 'pendiente');
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_pendientes ON captacion_whatsapp_avisos(siguiente_intento) WHERE estado = 'pendiente';
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_copias ON captacion_whatsapp_avisos(copia_siguiente_intento) WHERE copia_estado = 'pendiente';

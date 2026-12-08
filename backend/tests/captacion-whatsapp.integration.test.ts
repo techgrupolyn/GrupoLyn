@@ -234,6 +234,74 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
     });
   });
 
+  describe('CA-7: sin duplicados tras un reinicio', () => {
+    const conCopia: ConfigCaptacion = { ...config, cloud: { ...config.cloud!, plantillaCopia: 'copia' } };
+    const nuevoLead = async (id: string) => {
+      await barrer(pool, clickup);
+      tareas.set(id, { etapa: 'o1', telefono: '612345678', actualizada: Date.now() });
+      await barrer(pool, clickup);
+    };
+    /** Como si el proceso se reiniciara y pasara el plazo de reserva: la fila vuelve a estar disponible. */
+    const reinicio = () => pool.query('UPDATE captacion_whatsapp_avisos SET siguiente_intento = NOW(), copia_siguiente_intento = NOW()');
+
+    it('aviso y copia ya enviados: otra vuelta tras el reinicio no reenvía nada', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      enviar.mockResolvedValue({ wamid: 'wamid.copia' });
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+      await reinicio();
+      await procesarAvisos(pool, conCopia, enviar);
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+    });
+
+    it('se cae justo mientras envía: al volver queda «en duda», no se reenvía y Tech LyN recibe el enlace', async () => {
+      await nuevoLead('t1');
+      let terminar!: (r: { wamid: string }) => void;
+      const colgado = vi.fn<Enviar>().mockImplementation(() => new Promise((ok) => { terminar = ok; }));
+      const enCurso = procesarAvisos(pool, conCopia, colgado);
+      await vi.waitFor(() => expect(colgado).toHaveBeenCalledTimes(1));
+      await reinicio();
+      const alertas: string[] = [];
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.2' });
+      await procesarAvisos(pool, conCopia, enviar, new Date(), 10, async (t) => { alertas.push(t); });
+      expect(enviar).not.toHaveBeenCalled();
+      expect(await avisos('t1')).toMatchObject([{ estado: 'no_enviado', motivo: expect.stringMatching(/^en_duda:/) }]);
+      expect(alertas).toEqual([expect.stringContaining('https://app.clickup.com/t/t1')]);
+      expect(alertas[0]).not.toContain('612');
+      // Si el envío colgado termina después, manda la verdad: salió.
+      terminar({ wamid: 'wamid.1' });
+      await enCurso;
+      expect(await avisos('t1')).toMatchObject([{ estado: 'enviado', wamid: 'wamid.1' }]);
+    });
+
+    it('la copia al comercial igual: si se cae mientras la envía, no se repite', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      const colgado = vi.fn<Enviar>().mockImplementation(() => new Promise(() => undefined));
+      void procesarCopias(pool, conCopia, colgado);
+      await vi.waitFor(() => expect(colgado).toHaveBeenCalledTimes(1));
+      await reinicio();
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(1);   // solo el aviso
+      expect((await pool.query('SELECT copia_estado, copia_motivo FROM captacion_whatsapp_avisos')).rows)
+        .toEqual([{ copia_estado: 'fallida', copia_motivo: expect.stringMatching(/^en_duda:/) }]);
+    });
+
+    it('un fallo de Meta no deja la marca de envío en curso: se reintenta normal', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockRejectedValueOnce(new ErrorCloud('HTTP 503', true, null)).mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      await reinicio();
+      await procesarAvisos(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+      expect(await avisos('t1')).toMatchObject([{ estado: 'enviado' }]);
+    });
+  });
+
   it('Lead nuevo en espera: recibe la plantilla aprobada y queda registrado como enviado', async () => {
     await barrer(pool, clickup);   // línea base vacía
     tareas.set('t1', { etapa: 'o1', telefono: '+34 612 34 56 78', actualizada: Date.now() });

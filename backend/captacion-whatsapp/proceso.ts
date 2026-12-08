@@ -30,6 +30,8 @@ export const ATRASO_MAXIMO_MS = 2 * 3_600_000;
 const ATRASADOS_POR_MENSAJE = 10;   // los enlaces van en una variable de la plantilla (sin saltos de línea)
 const enlaceClickUp = (taskId: string) => `https://app.clickup.com/t/${taskId}`;
 /** UPDATE … RETURNING no respeta el ORDER BY de la subconsulta: devuelve las filas en el orden del disco. */
+const EN_DUDA = 'en_duda: el proceso cayó mientras se enviaba; pudo salir o no, así que no se reenvía';
+const alertarPorWebhook: Alertar = (texto) => notifyTech(texto, {});
 const porId = <T extends { id: string }>(filas: T[]) => filas.sort((a, b) => Number(a.id) - Number(b.id));
 
 const fechaTarea = (t: Tarea, ...extra: (string | number | undefined)[]) =>
@@ -172,21 +174,28 @@ export function esLeadDePrueba(nombre: string | null | undefined): boolean {
   return /no\s*usar/.test(texto) || /(^|[^a-z])prueba([^a-z]|$)/.test(texto);
 }
 
-type FilaAviso = { id: string; clickup_task_id: string; entrada_en: Date; entrada_estimada_en: Date | null; lead_nombre: string | null; telefono_original: string | null; presupuesto: string | null; intentos: number; motivo: string | null };
+type FilaAviso = { id: string; clickup_task_id: string; entrada_en: Date; entrada_estimada_en: Date | null; lead_nombre: string | null; telefono_original: string | null; presupuesto: string | null; intentos: number; motivo: string | null; envio_en_curso_en: Date | null };
 
 /** Envía los avisos pendientes. Devuelve cuántos se trataron. */
-export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: Enviar | null, ahora = new Date(), limite = 10): Promise<number> {
+export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: Enviar | null, ahora = new Date(), limite = 10, alertar: Alertar = alertarPorWebhook): Promise<number> {
   const { rows } = await pool.query<FilaAviso>(
     `UPDATE captacion_whatsapp_avisos SET siguiente_intento = NOW() + INTERVAL '5 minutes'
      WHERE id IN (SELECT id FROM captacion_whatsapp_avisos WHERE estado = 'pendiente' AND siguiente_intento <= NOW()
                   ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING id, clickup_task_id, entrada_en, entrada_estimada_en, lead_nombre, telefono_original, presupuesto, intentos, motivo`, [limite]);
+     RETURNING id, clickup_task_id, entrada_en, entrada_estimada_en, lead_nombre, telefono_original, presupuesto, intentos, motivo, envio_en_curso_en`, [limite]);
   const actualizar = (id: string, sql: string, params: unknown[]) =>
     pool.query(`UPDATE captacion_whatsapp_avisos SET ${sql}, actualizado_en = NOW() WHERE id = $1`, [id, ...params]);
   const esperar = (id: string, ms: number, motivo: string) =>
     actualizar(id, 'siguiente_intento = $2, motivo = $3', [new Date(ahora.getTime() + ms), motivo]);
 
   for (const aviso of porId(rows)) {
+    // CA-7: el proceso cayó (o se colgó más que la reserva) a mitad del envío. Mejor un lead sin aviso, que Tech LyN
+    // revisa, que dos avisos iguales.
+    if (aviso.envio_en_curso_en) {
+      await actualizar(aviso.id, `estado = 'no_enviado', motivo = $2, envio_en_curso_en = NULL`, [EN_DUDA]);
+      await alertar(`⚠️ Captación: un aviso quedó a medias por una caída y no se reenvía para no duplicarlo. Comprobad si el lead lo recibió: ${enlaceClickUp(aviso.clickup_task_id)}`);
+      continue;
+    }
     // Modo QA: con lista de teléfonos permitidos, las tareas de prueba sí se procesan (la lista ya protege).
     if (!config.soloTelefonos && esLeadDePrueba(aviso.lead_nombre)) {
       await actualizar(aviso.id, `estado = 'no_enviado', motivo = $2`, ['prueba: tarea de prueba del equipo («NO USAR» o «prueba» en el nombre)']);
@@ -249,20 +258,21 @@ export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: 
       ? remitente.copiaA : null;
     const intento = aviso.intentos + 1;
     try {
+      await actualizar(aviso.id, 'envio_en_curso_en = NOW()', []);
       const { wamid } = await enviar(telefono.e164, remitente.numeroId, parametros);
-      await actualizar(aviso.id, `estado = 'enviado', intentos = $2, telefono_e164 = $3, wamid = $4, plantilla = $5, enviado_en = $6, motivo = NULL,
+      await actualizar(aviso.id, `estado = 'enviado', envio_en_curso_en = NULL, intentos = $2, telefono_e164 = $3, wamid = $4, plantilla = $5, enviado_en = $6, motivo = NULL,
         remitente = $7, remitente_numero_id = $8, telefono_anunciado = $9,
-        copia_destino = $10, copia_estado = CASE WHEN $10::text IS NULL THEN NULL ELSE 'pendiente' END, copia_siguiente_intento = $6`,
+        copia_destino = $10, copia_estado = CASE WHEN $10::text IS NULL THEN NULL ELSE 'pendiente' END, copia_siguiente_intento = NOW()`,
         [intento, telefono.e164, wamid, config.cloud.plantilla, ahora, remitente.nombre, remitente.numeroId, anunciado, copiaA]);
       console.log(JSON.stringify({ msg: 'captacion_aviso_enviado', aviso_id: aviso.id, task_id: aviso.clickup_task_id }));
     } catch (error) {
       const reintentable = !(error instanceof ErrorCloud) || error.reintentable;
       const mensaje = (error as Error).message.slice(0, 500);
       if (reintentable && intento <= ESPERAS_REINTENTO_SEGUNDOS.length) {
-        await actualizar(aviso.id, 'intentos = $2, telefono_e164 = $3, motivo = $4, siguiente_intento = $5',
+        await actualizar(aviso.id, 'envio_en_curso_en = NULL, intentos = $2, telefono_e164 = $3, motivo = $4, siguiente_intento = $5',
           [intento, telefono.e164, `reintento: ${mensaje}`, new Date(ahora.getTime() + ESPERAS_REINTENTO_SEGUNDOS[intento - 1] * 1000)]);
       } else {
-        await actualizar(aviso.id, `estado = 'fallido', intentos = $2, telefono_e164 = $3, motivo = $4, fallido_en = $5, remitente = $6, remitente_numero_id = $7`,
+        await actualizar(aviso.id, `estado = 'fallido', envio_en_curso_en = NULL, intentos = $2, telefono_e164 = $3, motivo = $4, fallido_en = $5, remitente = $6, remitente_numero_id = $7`,
           [intento, telefono.e164, `envio_fallido: ${mensaje}`, ahora, remitente.nombre, remitente.numeroId]);
         await notifyTech('Captación: aviso de WhatsApp fallido', { aviso_id: aviso.id, task_id: aviso.clickup_task_id, intentos: intento, error: mensaje });
       }
@@ -273,7 +283,7 @@ export async function procesarAvisos(pool: Db, config: ConfigCaptacion, enviar: 
 
 // --- Copia al comercial ---------------------------------------------------------------------------
 
-type FilaCopia = { id: string; clickup_task_id: string; lead_nombre: string | null; telefono_e164: string; remitente_numero_id: string; copia_destino: string; copia_intentos: number };
+type FilaCopia = { id: string; clickup_task_id: string; lead_nombre: string | null; telefono_e164: string; remitente_numero_id: string; copia_destino: string; copia_intentos: number; copia_en_curso_en: Date | null };
 
 /**
  * Manda al WhatsApp del comercial la copia de cada aviso enviado: «{{1}} ({{2}})», nombre y teléfono del lead. El número
@@ -288,24 +298,29 @@ export async function procesarCopias(pool: Db, config: ConfigCaptacion, enviar: 
     `UPDATE captacion_whatsapp_avisos SET copia_siguiente_intento = NOW() + INTERVAL '5 minutes'
      WHERE id IN (SELECT id FROM captacion_whatsapp_avisos WHERE copia_estado = 'pendiente' AND copia_siguiente_intento <= NOW()
                   ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-     RETURNING id, clickup_task_id, lead_nombre, telefono_e164, remitente_numero_id, copia_destino, copia_intentos`, [limite]);
+     RETURNING id, clickup_task_id, lead_nombre, telefono_e164, remitente_numero_id, copia_destino, copia_intentos, copia_en_curso_en`, [limite]);
   const actualizar = (id: string, sql: string, params: unknown[]) =>
     pool.query(`UPDATE captacion_whatsapp_avisos SET ${sql}, actualizado_en = NOW() WHERE id = $1`, [id, ...params]);
 
   for (const copia of porId(rows)) {
+    if (copia.copia_en_curso_en) {   // CA-7: cayó a mitad del envío; no se repite
+      await actualizar(copia.id, `copia_estado = 'fallida', copia_motivo = $2, copia_en_curso_en = NULL`, [EN_DUDA]);
+      continue;
+    }
     const intento = copia.copia_intentos + 1;
     try {
+      await actualizar(copia.id, 'copia_en_curso_en = NOW()', []);
       const { wamid } = await enviar(copia.copia_destino, copia.remitente_numero_id, [nombreParaCopia(copia.lead_nombre), copia.telefono_e164], plantilla);
-      await actualizar(copia.id, `copia_estado = 'enviada', copia_intentos = $2, copia_wamid = $3, copia_enviada_en = $4, copia_motivo = NULL`,
+      await actualizar(copia.id, `copia_estado = 'enviada', copia_en_curso_en = NULL, copia_intentos = $2, copia_wamid = $3, copia_enviada_en = $4, copia_motivo = NULL`,
         [intento, wamid, ahora]);
     } catch (error) {
       const reintentable = !(error instanceof ErrorCloud) || error.reintentable;
       const mensaje = (error as Error).message.slice(0, 500);
       if (reintentable && intento <= ESPERAS_REINTENTO_SEGUNDOS.length) {
-        await actualizar(copia.id, 'copia_intentos = $2, copia_motivo = $3, copia_siguiente_intento = $4',
+        await actualizar(copia.id, 'copia_en_curso_en = NULL, copia_intentos = $2, copia_motivo = $3, copia_siguiente_intento = $4',
           [intento, `reintento: ${mensaje}`, new Date(ahora.getTime() + ESPERAS_REINTENTO_SEGUNDOS[intento - 1] * 1000)]);
       } else {
-        await actualizar(copia.id, `copia_estado = 'fallida', copia_intentos = $2, copia_motivo = $3`, [intento, `envio_fallido: ${mensaje}`]);
+        await actualizar(copia.id, `copia_estado = 'fallida', copia_en_curso_en = NULL, copia_intentos = $2, copia_motivo = $3`, [intento, `envio_fallido: ${mensaje}`]);
         await notifyTech('Captación: copia del aviso al comercial fallida', { aviso_id: copia.id, task_id: copia.clickup_task_id, intentos: intento, error: mensaje });
       }
     }
