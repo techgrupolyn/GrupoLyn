@@ -11,6 +11,13 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
     }
+    location = /health/captacion {
+        proxy_pass http://127.0.0.1:__BACKEND_PORT__/health/captacion;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
     location = /api/events {
         proxy_pass http://127.0.0.1:__BACKEND_PORT__/api/events;
         proxy_http_version 1.1;

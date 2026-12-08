@@ -32,6 +32,11 @@ export type ConfigCaptacion = {
      * del mismo número que el aviso hacia el WhatsApp del comercial (Remitente.copiaA). null = sin copia.
      */
     plantillaCopia: string | null;
+    /**
+     * Plantilla aprobada de la lista de leads atrasados al comercial (ticket del 07/12/2026): {{1}} cuántos, {{2}} sus
+     * enlaces de ClickUp. Sale hacia el mismo WhatsApp que la copia. null = la lista solo llega a Tech LyN.
+     */
+    plantillaAtrasados: string | null;
   } | null;
   /**
    * Desde qué número sale el aviso: el del comercial que llamará (Alex, 13/11/2026). Presupuesto del formulario con
@@ -192,6 +197,7 @@ export function configCaptacionDesdeEnv(env: NodeJS.ProcessEnv = process.env): C
       verifyToken: env.WHATSAPP_CLOUD_VERIFY_TOKEN?.trim() || null,
       parametros: parseParametrosPlantilla(env.CAPTACION_WHATSAPP_PLANTILLA_PARAMETROS),
       plantillaCopia: env.CAPTACION_WHATSAPP_PLANTILLA_COPIA?.trim() || null,
+      plantillaAtrasados: env.CAPTACION_WHATSAPP_PLANTILLA_ATRASADOS?.trim() || null,
     } : null,
     remitentes: { umbral, alto: remitente('alto', 'Ernesto'), base: remitente('base', 'Victor') },
     horario: parseHorario(env.CAPTACION_WHATSAPP_HORARIO),

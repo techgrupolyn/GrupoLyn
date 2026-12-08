@@ -6,6 +6,8 @@ import { cambiosDeEtapa, crearClienteClickUp, firmaClickUpValida, nombreOpcion }
 import { crearEnviador, ErrorCloud, estadosDelWebhook, firmaMetaValida } from '../captacion-whatsapp/cloud-api.ts';
 import { configCaptacionDesdeEnv, dentroDeHorario, elegirRemitente, limiteInferiorPresupuesto, nombreDePila, nombreParaCopia, parseHorario, parseParametrosPlantilla, parseSoloTelefonos, valoresPlantilla } from '../captacion-whatsapp/config.ts';
 import { esLeadDePrueba, telefonoParaWhatsApp } from '../captacion-whatsapp/proceso.ts';
+import { crearCiclo, TIEMPO_MAXIMO_CICLO_MS, type ResultadoCiclo } from '../captacion-whatsapp/ciclos.ts';
+import { crearPoolCaptacion } from '../captacion-whatsapp/index.ts';
 
 const OPCIONES = [{ id: 'o1', name: 'e1 EN ESPERA', orderindex: 0 }, { id: 'o2', name: 'e2 CONTACTADO', orderindex: 1 }];
 const ETAPA = { id: 'f-etapa', name: 'ETAPA_CRM', type: 'drop_down', type_config: { options: OPCIONES } };
@@ -59,6 +61,8 @@ describe('configuración', () => {
     expect(c.remitentes.base.copiaA).toBe('+34865456134');
     expect(c.remitentes.alto.copiaA).toBe('+34600112233');
     expect(configCaptacionDesdeEnv(base)!.cloud!.plantillaCopia).toBeNull();
+    expect(configCaptacionDesdeEnv(base)!.cloud!.plantillaAtrasados).toBeNull();
+    expect(configCaptacionDesdeEnv({ ...base, CAPTACION_WHATSAPP_PLANTILLA_ATRASADOS: ' captacion_leads_atrasados ' })!.cloud!.plantillaAtrasados).toBe('captacion_leads_atrasados');
     expect(() => configCaptacionDesdeEnv({ ...base, CAPTACION_WHATSAPP_REMITENTE_BASE_COPIA: 'abc' })).toThrow(/BASE_COPIA/);
     expect(nombreParaCopia('Ana Mir - LLAMAR 11/11 - 17.00 H')).toBe('Ana Mir');
     expect(nombreParaCopia('Dori_Campillo')).toBe('Dori Campillo');
@@ -179,6 +183,126 @@ describe('cliente de ClickUp', () => {
     const fetcher = vi.fn().mockResolvedValueOnce(respuesta({ fields: [{ ...ETAPA, type_config: { options: [OPCIONES[1]] } }] }));
     await expect(crearClienteClickUp(config, fetcher as unknown as typeof fetch).enEspera()).rejects.toThrow('e1 EN ESPERA');
   });
+
+  // 07/12/2026: la lista de e1 tardaba a veces más de 30 s y se perdían barridos enteros.
+  const agotado = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+
+  it('reintenta una vez si ClickUp tarda demasiado, falla la red o responde 429/5xx', async () => {
+    for (const fallo of [() => Promise.reject(agotado()), () => Promise.reject(new TypeError('fetch failed')), () => Promise.resolve(respuesta({}, 429)), () => Promise.resolve(respuesta({}, 503))]) {
+      const fetcher = vi.fn().mockImplementationOnce(fallo).mockResolvedValueOnce(respuesta(CAMPOS));
+      const cliente = crearClienteClickUp(config, fetcher as unknown as typeof fetch, { esperaReintentoMs: 0 });
+      await expect(cliente.campos()).resolves.toMatchObject({ etapa: { id: 'f-etapa' } });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('no reintenta más de una vez, ni ante un 4xx que no va a cambiar', async () => {
+    const lento = vi.fn().mockRejectedValue(agotado());
+    await expect(crearClienteClickUp(config, lento as unknown as typeof fetch, { esperaReintentoMs: 0 }).campos()).rejects.toThrow('timeout');
+    expect(lento).toHaveBeenCalledTimes(2);
+    const prohibido = vi.fn().mockResolvedValue(respuesta({}, 401));
+    await expect(crearClienteClickUp(config, prohibido as unknown as typeof fetch, { esperaReintentoMs: 0 }).campos()).rejects.toThrow('401');
+    expect(prohibido).toHaveBeenCalledTimes(1);
+  });
+
+  it('cada petición lleva su propio límite de tiempo (60 s por defecto)', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const fetcher = vi.fn().mockResolvedValueOnce(respuesta(CAMPOS));
+    await crearClienteClickUp(config, fetcher as unknown as typeof fetch).campos();
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    timeout.mockRestore();
+  });
+});
+
+describe('ciclos en segundo plano', () => {
+  const resultados = () => {
+    const lista: ResultadoCiclo[] = [];
+    return { lista, alTerminar: (r: ResultadoCiclo) => { lista.push(r); } };
+  };
+
+  it('se salta el ciclo mientras el anterior sigue en curso, y vuelve a lanzar al terminar', async () => {
+    let terminar = () => {};
+    const tarea = vi.fn(() => new Promise<void>((resolve) => { terminar = resolve; }));
+    const r = resultados();
+    const lanzar = crearCiclo('prueba', tarea, { alTerminar: r.alTerminar });
+    lanzar(); lanzar();
+    await vi.waitFor(() => expect(tarea).toHaveBeenCalledTimes(1));
+    terminar();
+    await vi.waitFor(() => expect(r.lista).toHaveLength(1));
+    expect(r.lista[0]).toMatchObject({ nombre: 'prueba', ok: true, colgado: false, error: null });
+    lanzar();
+    await vi.waitFor(() => expect(tarea).toHaveBeenCalledTimes(2));
+  });
+
+  it('CA-1: un ciclo cuya llamada a ClickUp no responde se aborta al tiempo máximo, queda registrado y el siguiente corre a su hora', async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // ClickUp que nunca responde: la tarea se queda esperando, pero recibe la señal de aborto.
+      const senales: AbortSignal[] = [];
+      const tarea = vi.fn((signal: AbortSignal) => { senales.push(signal); return new Promise<void>(() => {}); });
+      const r = resultados();
+      const lanzar = crearCiclo('barrido de leads en espera', tarea, { alTerminar: r.alTerminar });
+      expect(TIEMPO_MAXIMO_CICLO_MS).toBeLessThan(5 * 60_000);
+      lanzar();
+      await vi.advanceTimersByTimeAsync(TIEMPO_MAXIMO_CICLO_MS - 1);
+      lanzar();                                                      // aún dentro del margen: se salta
+      expect(tarea).toHaveBeenCalledTimes(1);
+      expect(r.lista).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(senales[0].aborted).toBe(true);
+      expect(r.lista).toEqual([expect.objectContaining({ ok: false, colgado: true, error: expect.stringContaining('superó 4 min') })]);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('Error en barrido de leads en espera: barrido de leads en espera superó 4 min'));
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - TIEMPO_MAXIMO_CICLO_MS);
+      lanzar();                                                      // el siguiente, a los 5 min, corre
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tarea).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('un ciclo abortado que despierta tarde no libera al que lo sustituyó ni vuelve a informar', async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const pendientes: Array<() => void> = [];
+      const tarea = vi.fn(() => new Promise<void>((resolve) => { pendientes.push(resolve); }));
+      const r = resultados();
+      const lanzar = crearCiclo('envío de avisos', tarea, { maxMs: 1_000, alTerminar: r.alTerminar });
+      lanzar();
+      await vi.advanceTimersByTimeAsync(1_000);                      // el primero se aborta
+      lanzar();                                                      // arranca el segundo
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tarea).toHaveBeenCalledTimes(2);
+      pendientes[0]();                                               // el primero despierta tarde…
+      await vi.advanceTimersByTimeAsync(0);
+      lanzar();
+      expect(tarea).toHaveBeenCalledTimes(2);                        // …y el segundo sigue bloqueando
+      expect(r.lista).toHaveLength(1);                               // y no informa dos veces
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('un ciclo que falla queda registrado con su error, sin contar como colgado', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const r = resultados();
+    crearCiclo('bandeja de ClickUp', async () => { throw new Error('ClickUp respondió 503'); }, { alTerminar: r.alTerminar })();
+    await vi.waitFor(() => expect(r.lista).toHaveLength(1));
+    expect(r.lista[0]).toMatchObject({ ok: false, colgado: false, error: 'ClickUp respondió 503' });
+    error.mockRestore();
+  });
+});
+
+describe('pool de Captación', () => {
+  it('CA-1: toda espera a PostgreSQL tiene límite (cliente libre, consulta, bloqueo) y el pool es pequeño', async () => {
+    const pool = crearPoolCaptacion('postgresql://qa:qa@127.0.0.1:1/nada');
+    expect(pool.options).toMatchObject({ max: 3, connectionTimeoutMillis: 10_000, keepAlive: true, statement_timeout: 30_000, lock_timeout: 10_000, query_timeout: 35_000 });
+    await pool.end();
+  });
 });
 
 describe('teléfono del lead', () => {
@@ -288,6 +412,20 @@ describe('receptores de webhooks', async () => {
     expect(ok.status).toBe(200);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('captacion_clickup_inbox'), [cuerpo]);
     expect(kick).toHaveBeenCalled();
+  });
+
+  it('/health/captacion: 404 apagado; 200 o 503 según el vigilante, sin datos de leads', async () => {
+    expect((await request(montar(null).app).get('/health/captacion')).status).toBe(404);
+    const query = vi.fn();
+    let ok = true;
+    const app = express();
+    app.use(crearRouterWebhooks({ query } as never, configCaptacionDesdeEnv(env), vi.fn(), () => ({ ok, ciclos: { barrido: { ultimo_ok_en: null, errores_seguidos: 0 } } })));
+    expect((await request(app).get('/health/captacion')).status).toBe(200);
+    ok = false;
+    const caido = await request(app).get('/health/captacion');
+    expect(caido.status).toBe(503);
+    expect(caido.body).toEqual({ ok: false, ciclos: { barrido: { ultimo_ok_en: null, errores_seguidos: 0 } } });
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('ClickUp sin secreto configurado: 503, nunca un receptor abierto', async () => {

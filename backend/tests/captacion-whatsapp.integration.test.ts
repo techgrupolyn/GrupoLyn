@@ -6,8 +6,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { ClienteClickUp, Tarea } from '../captacion-whatsapp/clickup.ts';
 import { ErrorCloud, type Enviar } from '../captacion-whatsapp/cloud-api.ts';
 import type { ConfigCaptacion } from '../captacion-whatsapp/config.ts';
-import { aplicarEstados, aplicarWebhookClickUp, barrer, procesarAvisos, procesarCopias } from '../captacion-whatsapp/proceso.ts';
+import { aplicarEstados, aplicarWebhookClickUp, barrer, procesarAtrasados, procesarAvisos, procesarCopias } from '../captacion-whatsapp/proceso.ts';
 import { ensureCaptacionWhatsApp } from '../captacion-whatsapp/schema.ts';
+import { crearVigilante } from '../captacion-whatsapp/vigilante.ts';
 
 vi.mock('../netelip/processing.ts', () => ({ notifyTech: vi.fn(async () => undefined) }));
 
@@ -18,7 +19,7 @@ const ETAPA = { id: 'f-etapa', name: 'ETAPA_CRM', type: 'drop_down', type_config
 
 const config: ConfigCaptacion = {
   clickup: { token: 'pk', lista: '901211441576', campoEtapa: 'ETAPA_CRM', etapaEspera: 'e1 EN ESPERA', campoTelefono: 'contact_phone_number', campoPresupuesto: 'Presupuesto formulario', webhookSecret: 's' },
-  cloud: { token: 't', versionApi: 'v23.0', plantilla: 'aviso_llamada', idioma: 'es_ES', appSecret: 's', verifyToken: 'v', parametros: [], plantillaCopia: null },
+  cloud: { token: 't', versionApi: 'v23.0', plantilla: 'aviso_llamada', idioma: 'es_ES', appSecret: 's', verifyToken: 'v', parametros: [], plantillaCopia: null, plantillaAtrasados: null },
   remitentes: { umbral: 100000, alto: { clave: 'alto', nombre: 'Ernesto', numeroId: 'n-ernesto', telefonoLlamada: '+34 865 60 83 43', copiaA: '+34865608343' }, base: { clave: 'base', nombre: 'Victor', numeroId: 'n-victor', telefonoLlamada: '+34 865 45 61 34', copiaA: '+34865456134' } },
   horario: null,
   caducidadMinutos: 720,
@@ -75,7 +76,7 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
   });
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE captacion_whatsapp_avisos, captacion_lead_espera, captacion_clickup_inbox; UPDATE captacion_estado SET linea_base_en = NULL, ultimo_barrido_en = NULL');
+    await pool.query('TRUNCATE captacion_whatsapp_avisos, captacion_lead_espera, captacion_clickup_inbox; UPDATE captacion_estado SET linea_base_en = NULL, ultimo_barrido_en = NULL, ultimo_ciclo_ok_en = NULL, reinicio_vigilante_en = NULL, alerta_abierta_en = NULL');
     tareas = new Map();
     clickup = clickupFalso(tareas);
   });
@@ -85,6 +86,220 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
     expect(await barrer(pool, clickup, new Date('2026-11-13T09:00:00Z'))).toEqual({ nuevas: 0, salidas: 0, linea_base: 1 });
     expect(await barrer(pool, clickup, new Date('2026-11-13T09:05:00Z'))).toEqual({ nuevas: 0, salidas: 0, linea_base: 0 });
     expect(await avisos()).toEqual([]);
+  });
+
+  it('CA-1: un barrido abortado por el tiempo máximo deja de registrar entradas y no se da por hecho', async () => {
+    await barrer(pool, clickup, new Date('2026-11-13T09:00:00Z'));   // línea base vacía
+    tareas.set('t1', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() });
+    const control = new AbortController();
+    control.abort(new Error('barrido superó 4 min'));
+    await expect(barrer(pool, clickup, new Date(), control.signal)).rejects.toThrow('superó 4 min');
+    expect(await avisos()).toEqual([]);
+    const { rows: [estado] } = await pool.query('SELECT ultimo_barrido_en FROM captacion_estado');
+    expect(estado.ultimo_barrido_en).toEqual(new Date('2026-11-13T09:00:00Z'));
+  });
+
+  it('vigilante: guarda el latido, reinicia como mucho una vez por hora y recuerda la alerta abierta tras el reinicio', async () => {
+    let t = Date.now();
+    const alertas: string[] = [];
+    const salidas: number[] = [];
+    const nuevo = () => crearVigilante({ pool, alertar: async (x) => { alertas.push(x); }, salir: (c) => { salidas.push(c); }, ahora: () => t });
+    const ciclos = ['barrido de leads en espera'];
+    const primero = nuevo();
+    await primero.arrancar(ciclos);
+    await primero.fin({ nombre: ciclos[0], ok: true, colgado: false, error: null, inicio: new Date(t), fin: new Date(t) });
+    const estado = async () => (await pool.query('SELECT ultimo_ciclo_ok_en, reinicio_vigilante_en, alerta_abierta_en FROM captacion_estado')).rows[0];
+    expect((await estado()).ultimo_ciclo_ok_en).not.toBeNull();
+
+    t += 16 * 60_000;
+    await primero.revisar();
+    expect(salidas).toEqual([1]);
+    expect((await estado()).alerta_abierta_en).not.toBeNull();
+
+    // El backend vuelve a arrancar: no repite la alerta (ya la mandó el vigilante) y no reinicia otra vez en la misma hora.
+    alertas.length = 0;
+    const segundo = nuevo();
+    await segundo.arrancar(ciclos);
+    expect(alertas).toEqual([]);
+    t += 16 * 60_000;
+    await segundo.revisar();
+    expect(salidas).toEqual([1]);
+
+    // Cuando vuelve a ir bien avisa de la recuperación y cierra la alerta en la base.
+    await segundo.fin({ nombre: ciclos[0], ok: true, colgado: false, error: null, inicio: new Date(t), fin: new Date(t) });
+    expect(alertas).toEqual([expect.stringMatching(/recuperad/i)]);
+    expect((await estado()).alerta_abierta_en).toBeNull();
+  });
+
+  describe('leads atrasados (más de 2 h en espera sin aviso por una incidencia)', () => {
+    const HORA = 3_600_000;
+    const conLista: ConfigCaptacion = { ...config, cloud: { ...config.cloud!, plantillaCopia: 'copia', plantillaAtrasados: 'captacion_leads_atrasados' } };
+    const capturar = () => { const alertas: string[] = []; return { alertas, alertar: async (t: string) => { alertas.push(t); } }; };
+
+    it('CA-5/CA-8: no reciben el WhatsApp; Tech LyN y el comercial reciben la lista con enlaces de ClickUp, una sola vez', async () => {
+      await barrer(pool, clickup);   // línea base vacía
+      // Entró hace 3 h y el barrido lo descubre ahora (la caída se tragó el webhook)…
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA, nombre: 'Ana Mir' });
+      await barrer(pool, clickup);
+      // …y otro cuyo webhook de hace 3 h se procesa ahora.
+      tareas.set('tarde2', { etapa: 'o1', telefono: '612345679', actualizada: Date.now() - 3 * HORA });
+      await aplicarWebhookClickUp(pool, clickup, cambio('tarde2', 'h1', Date.now() - 3 * HORA, 'o2', 'o1'));
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.lista' });
+      await procesarAvisos(pool, conLista, enviar);
+      expect(enviar).not.toHaveBeenCalled();
+      expect(await avisos()).toEqual([
+        expect.objectContaining({ clickup_task_id: 'tarde', estado: 'no_enviado', motivo: expect.stringMatching(/^atrasado:/) }),
+        expect.objectContaining({ clickup_task_id: 'tarde2', estado: 'no_enviado', motivo: expect.stringMatching(/^atrasado:/) }),
+      ]);
+
+      const { alertas, alertar } = capturar();
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(alertas[0]).toContain('https://app.clickup.com/t/tarde');
+      expect(alertas[0]).toContain('https://app.clickup.com/t/tarde2');
+      expect(alertas[0]).toContain('Victor');
+      expect(alertas[0]).not.toMatch(/612|Ana Mir/);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['2', 'https://app.clickup.com/t/tarde · https://app.clickup.com/t/tarde2'], 'captacion_leads_atrasados');
+
+      // Otra vuelta (o un reinicio): no se repite nada.
+      await pool.query('UPDATE captacion_whatsapp_avisos SET atrasado_siguiente_intento = NOW()');
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect((await pool.query('SELECT atrasado_estado FROM captacion_whatsapp_avisos ORDER BY id')).rows).toEqual([{ atrasado_estado: 'avisado' }, { atrasado_estado: 'avisado' }]);
+    });
+
+    it('CA-6: el que lleva 1 h 50 min sí recibe el aviso y el comercial la copia; no va a la lista', async () => {
+      await barrer(pool, clickup);
+      tareas.set('justo', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 110 * 60_000 });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conLista, enviar);
+      await procesarCopias(pool, conLista, enviar);
+      expect(enviar).toHaveBeenCalledWith('+34612345678', 'n-victor', []);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['Lead justo', '+34612345678'], 'copia');
+      const { alertas, alertar } = capturar();
+      expect(await procesarAtrasados(pool, conLista, enviar, alertar)).toBe(0);
+      expect(alertas).toEqual([]);
+    });
+
+    it('esperar por el horario no es atrasarse: el que entró a las 19:00 y esperó la noche sale a las 7:00', async () => {
+      await barrer(pool, clickup);
+      tareas.set('noche', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await aplicarWebhookClickUp(pool, clickup, cambio('noche', 'h1', Date.now() - 3 * HORA, 'o2', 'o1'));
+      await pool.query(`UPDATE captacion_whatsapp_avisos SET motivo = 'fuera_de_horario: se enviará al abrir la franja de envío'`);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conLista, enviar);
+      expect(enviar).toHaveBeenCalledWith('+34612345678', 'n-victor', []);
+    });
+
+    it('fuera de horario, Tech LyN recibe la lista al momento y el comercial espera a que abra la franja', async () => {
+      await barrer(pool, clickup);
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.lista' });
+      await procesarAvisos(pool, conLista, enviar);
+      const { alertas, alertar } = capturar();
+      await procesarAtrasados(pool, { ...conLista, horario: { desde: 0, hasta: 0 } }, enviar, alertar);
+      expect(alertas).toHaveLength(1);
+      expect(enviar).not.toHaveBeenCalled();
+      await procesarAtrasados(pool, conLista, enviar, alertar);
+      expect(enviar).toHaveBeenCalledWith('+34865456134', 'n-victor', ['1', 'https://app.clickup.com/t/tarde'], 'captacion_leads_atrasados');
+      expect(alertas).toHaveLength(1);
+    });
+
+    it('sin plantilla de atrasados, Tech LyN recibe la lista y se le pide reenviarla; si el WhatsApp al comercial falla, también avisa', async () => {
+      await barrer(pool, clickup);
+      tareas.set('tarde', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      const enviar = vi.fn<Enviar>().mockRejectedValue(new ErrorCloud('HTTP 400 · código 132001 · plantilla inexistente para +34612345678', false, '132001'));
+      await procesarAvisos(pool, config, enviar);
+      const sinPlantilla = capturar();
+      await procesarAtrasados(pool, config, enviar, sinPlantilla.alertar);
+      expect(enviar).not.toHaveBeenCalled();
+      expect(sinPlantilla.alertas).toEqual([expect.stringMatching(/reenvi/i)]);
+
+      tareas.set('tarde2', { etapa: 'o1', telefono: '612345679', actualizada: Date.now() - 3 * HORA });
+      await barrer(pool, clickup);
+      await procesarAvisos(pool, conLista, enviar);
+      const falla = capturar();
+      await procesarAtrasados(pool, conLista, enviar, falla.alertar);
+      expect(enviar).toHaveBeenCalledTimes(1);
+      expect(falla.alertas).toHaveLength(2);
+      expect(falla.alertas[1]).toMatch(/no se pudo avisar/i);
+      expect(falla.alertas[1]).toContain('https://app.clickup.com/t/tarde2');
+      expect(falla.alertas.join(' ')).not.toContain('612');
+      expect((await pool.query(`SELECT atrasado_estado FROM captacion_whatsapp_avisos WHERE clickup_task_id = 'tarde2'`)).rows).toEqual([{ atrasado_estado: 'fallido' }]);
+    });
+  });
+
+  describe('CA-7: sin duplicados tras un reinicio', () => {
+    const conCopia: ConfigCaptacion = { ...config, cloud: { ...config.cloud!, plantillaCopia: 'copia' } };
+    const nuevoLead = async (id: string) => {
+      await barrer(pool, clickup);
+      tareas.set(id, { etapa: 'o1', telefono: '612345678', actualizada: Date.now() });
+      await barrer(pool, clickup);
+    };
+    /** Como si el proceso se reiniciara y pasara el plazo de reserva: la fila vuelve a estar disponible. */
+    const reinicio = () => pool.query('UPDATE captacion_whatsapp_avisos SET siguiente_intento = NOW(), copia_siguiente_intento = NOW()');
+
+    it('aviso y copia ya enviados: otra vuelta tras el reinicio no reenvía nada', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      enviar.mockResolvedValue({ wamid: 'wamid.copia' });
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+      await reinicio();
+      await procesarAvisos(pool, conCopia, enviar);
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+    });
+
+    it('se cae justo mientras envía: al volver queda «en duda», no se reenvía y Tech LyN recibe el enlace', async () => {
+      await nuevoLead('t1');
+      let terminar!: (r: { wamid: string }) => void;
+      const colgado = vi.fn<Enviar>().mockImplementation(() => new Promise((ok) => { terminar = ok; }));
+      const enCurso = procesarAvisos(pool, conCopia, colgado);
+      await vi.waitFor(() => expect(colgado).toHaveBeenCalledTimes(1));
+      await reinicio();
+      const alertas: string[] = [];
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.2' });
+      await procesarAvisos(pool, conCopia, enviar, new Date(), 10, async (t) => { alertas.push(t); });
+      expect(enviar).not.toHaveBeenCalled();
+      expect(await avisos('t1')).toMatchObject([{ estado: 'no_enviado', motivo: expect.stringMatching(/^en_duda:/) }]);
+      expect(alertas).toEqual([expect.stringContaining('https://app.clickup.com/t/t1')]);
+      expect(alertas[0]).not.toContain('612');
+      // Si el envío colgado termina después, manda la verdad: salió.
+      terminar({ wamid: 'wamid.1' });
+      await enCurso;
+      expect(await avisos('t1')).toMatchObject([{ estado: 'enviado', wamid: 'wamid.1' }]);
+    });
+
+    it('la copia al comercial igual: si se cae mientras la envía, no se repite', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      const colgado = vi.fn<Enviar>().mockImplementation(() => new Promise(() => undefined));
+      void procesarCopias(pool, conCopia, colgado);
+      await vi.waitFor(() => expect(colgado).toHaveBeenCalledTimes(1));
+      await reinicio();
+      await procesarCopias(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(1);   // solo el aviso
+      expect((await pool.query('SELECT copia_estado, copia_motivo FROM captacion_whatsapp_avisos')).rows)
+        .toEqual([{ copia_estado: 'fallida', copia_motivo: expect.stringMatching(/^en_duda:/) }]);
+    });
+
+    it('un fallo de Meta no deja la marca de envío en curso: se reintenta normal', async () => {
+      await nuevoLead('t1');
+      const enviar = vi.fn<Enviar>().mockRejectedValueOnce(new ErrorCloud('HTTP 503', true, null)).mockResolvedValue({ wamid: 'wamid.1' });
+      await procesarAvisos(pool, conCopia, enviar);
+      await reinicio();
+      await procesarAvisos(pool, conCopia, enviar);
+      expect(enviar).toHaveBeenCalledTimes(2);
+      expect(await avisos('t1')).toMatchObject([{ estado: 'enviado' }]);
+    });
   });
 
   it('Lead nuevo en espera: recibe la plantilla aprobada y queda registrado como enviado', async () => {

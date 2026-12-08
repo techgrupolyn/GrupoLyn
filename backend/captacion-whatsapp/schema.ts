@@ -75,6 +75,23 @@ export async function ensureCaptacionWhatsApp(pool: Consultable): Promise<void> 
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS copia_wamid TEXT;
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS copia_enviada_en TIMESTAMPTZ;
     ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS copia_motivo TEXT;
+    -- Leads atrasados (07/12/2026, tras el cuelgue del 03/12): un aviso que nunca se intentó y lleva más de 2 h desde
+    -- la entrada en e1 ya no se manda al lead; va en una lista a Tech LyN y al comercial. entrada_estimada_en: cuándo
+    -- entró según ClickUp (date_updated) si lo descubrió el barrido, que guarda en entrada_en la hora del barrido.
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS entrada_estimada_en TIMESTAMPTZ;
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_en TIMESTAMPTZ;             -- cuándo se dio por atrasado
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_tech_en TIMESTAMPTZ;        -- lista enviada a Tech LyN
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_destino TEXT;               -- WhatsApp del comercial (E.164)
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_estado TEXT
+      CHECK (atrasado_estado IN ('pendiente','avisado','fallido'));                                    -- NULL = sin aviso al comercial
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_intentos INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_siguiente_intento TIMESTAMPTZ;
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS atrasado_avisado_en TIMESTAMPTZ;
+    -- Sin duplicados tras un reinicio (07/12/2026): se marca justo antes de llamar a Meta y se borra con la respuesta.
+    -- Si al volver a cogerlo sigue marcado, el proceso cayó a mitad: puede haber salido o no, así que no se reenvía.
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS envio_en_curso_en TIMESTAMPTZ;
+    ALTER TABLE captacion_whatsapp_avisos ADD COLUMN IF NOT EXISTS copia_en_curso_en TIMESTAMPTZ;
+    CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_atrasados ON captacion_whatsapp_avisos(id) WHERE atrasado_en IS NOT NULL AND (atrasado_tech_en IS NULL OR atrasado_estado = 'pendiente');
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_pendientes ON captacion_whatsapp_avisos(siguiente_intento) WHERE estado = 'pendiente';
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_copias ON captacion_whatsapp_avisos(copia_siguiente_intento) WHERE copia_estado = 'pendiente';
     CREATE INDEX IF NOT EXISTS captacion_whatsapp_avisos_lead ON captacion_whatsapp_avisos(clickup_task_id, creado_en DESC);
@@ -86,5 +103,10 @@ export async function ensureCaptacionWhatsApp(pool: Consultable): Promise<void> 
       ultimo_barrido_en TIMESTAMPTZ
     );
     INSERT INTO captacion_estado (singleton) VALUES (TRUE) ON CONFLICT DO NOTHING;
+    -- Vigilante (07/12/2026, tras el cuelgue del 03/12): último ciclo bueno (latido), último reinicio automático (como
+    -- mucho uno por hora) y alerta abierta a Tech LyN pendiente de avisar de que se ha recuperado. Ver vigilante.ts.
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS ultimo_ciclo_ok_en TIMESTAMPTZ;
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS reinicio_vigilante_en TIMESTAMPTZ;
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS alerta_abierta_en TIMESTAMPTZ;
   `);
 }
