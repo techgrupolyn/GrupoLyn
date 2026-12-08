@@ -7,18 +7,21 @@
 // Apagado por defecto: sin CAPTACION_WHATSAPP_ENABLED=true y CLICKUP_API_TOKEN, los receptores responden 404 y no
 // arranca ningún proceso.
 import pg, { type Pool } from 'pg';
-import { crearCiclo } from './ciclos.ts';
+import { crearAlertaTech } from './alertas.ts';
+import { crearCiclo, type OpcionesCiclo } from './ciclos.ts';
 import { crearClienteClickUp, type ClienteClickUp } from './clickup.ts';
 import { crearEnviador, type Enviar } from './cloud-api.ts';
 import { configCaptacionDesdeEnv } from './config.ts';
 import { barrer, procesarAvisos, procesarCopias, procesarInbox } from './proceso.ts';
 import { crearRouterWebhooks } from './rutas.ts';
+import { crearVigilante, type Vigilante } from './vigilante.ts';
 
 export { ensureCaptacionWhatsApp } from './schema.ts';
 export { registrarApiCaptacion } from './rutas.ts';
 
 const INTERVALO_INBOX_MS = 5_000;
 const INTERVALO_AVISOS_MS = 10_000;
+const INTERVALO_VIGILANTE_MS = 60_000;
 
 /**
  * Pool de PostgreSQL propio de Captación, con límites. El pool general del backend no tiene ninguno: esperar un cliente
@@ -38,31 +41,34 @@ export function crearPoolCaptacion(connectionString: string): Pool {
   });
 }
 
-export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = process.env, deps: { clickup?: ClienteClickUp; enviar?: Enviar | null } = {}) {
+export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = process.env, deps: { clickup?: ClienteClickUp; enviar?: Enviar | null; vigilante?: Vigilante } = {}) {
   const config = configCaptacionDesdeEnv(env);
   const minutosBarrido = Number(env.CAPTACION_BARRIDO_MINUTOS || 5);
   const clickup = config ? deps.clickup ?? crearClienteClickUp(config.clickup) : null;
   const enviar = deps.enviar !== undefined ? deps.enviar : config?.cloud ? crearEnviador(config.cloud) : null;
+  const vigilante = deps.vigilante ?? crearVigilante({ pool, alertar: crearAlertaTech(env) });
+  // Latido: cada ciclo informa al vigilante al terminar, fallar o abortarse.
+  const latido: OpcionesCiclo = { alTerminar: (r) => void vigilante.fin(r).catch((e) => console.error('[captacion] Vigilante:', (e as Error).message)) };
 
   const avisos = crearCiclo('envío de avisos', async (signal) => {
     if (!config) return;
     while (!signal.aborted && (await procesarAvisos(pool, config, enviar)) > 0) { /* siguiente lote */ }
     while (!signal.aborted && (await procesarCopias(pool, config, enviar)) > 0) { /* siguiente lote */ }
-  });
+  }, latido);
   const inbox = crearCiclo('bandeja de ClickUp', async (signal) => {
     if (!clickup) return;
     while (!signal.aborted && (await procesarInbox(pool, clickup)) > 0) { /* siguiente lote */ }
     avisos();
-  });
+  }, latido);
   const barrido = crearCiclo('barrido de leads en espera', async (signal) => {
     if (!clickup) return;
     const r = await barrer(pool, clickup, new Date(), signal);
     if (r.nuevas || r.salidas || r.linea_base) console.log(JSON.stringify({ msg: 'captacion_barrido', ...r }));
     if (r.nuevas) avisos();
-  });
+  }, latido);
 
   return {
-    router: crearRouterWebhooks(pool, config, inbox),
+    router: crearRouterWebhooks(pool, config, inbox, () => vigilante.salud()),
     start() {
       if (!config) {
         if (env.CAPTACION_WHATSAPP_ENABLED === 'true') console.warn('[captacion] CAPTACION_WHATSAPP_ENABLED=true sin CLICKUP_API_TOKEN: el aviso por WhatsApp no arranca');
@@ -81,10 +87,13 @@ export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = pro
       if (!config.clickup.webhookSecret) console.warn('[captacion] Sin CAPTACION_CLICKUP_WEBHOOK_SECRET: solo el barrido detecta las entradas en e1');
       if (config.cloud && !config.cloud.appSecret) console.warn('[captacion] Sin WHATSAPP_CLOUD_APP_SECRET: no se reciben los estados de entrega');
       if (!Number.isFinite(minutosBarrido) || minutosBarrido < 1) throw new Error('CAPTACION_BARRIDO_MINUTOS debe ser >= 1');
-      for (const [tarea, ms] of [[inbox, INTERVALO_INBOX_MS], [avisos, INTERVALO_AVISOS_MS], [barrido, minutosBarrido * 60_000]] as const) {
-        tarea();
-        setInterval(tarea, ms).unref();
-      }
+      void vigilante.arrancar(['envío de avisos', 'bandeja de ClickUp', 'barrido de leads en espera']).finally(() => {
+        for (const [tarea, ms] of [[inbox, INTERVALO_INBOX_MS], [avisos, INTERVALO_AVISOS_MS], [barrido, minutosBarrido * 60_000]] as const) {
+          tarea();
+          setInterval(tarea, ms).unref();
+        }
+        setInterval(() => void vigilante.revisar(), INTERVALO_VIGILANTE_MS).unref();
+      });
     },
   };
 }

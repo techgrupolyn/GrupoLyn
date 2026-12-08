@@ -8,6 +8,7 @@ import { ErrorCloud, type Enviar } from '../captacion-whatsapp/cloud-api.ts';
 import type { ConfigCaptacion } from '../captacion-whatsapp/config.ts';
 import { aplicarEstados, aplicarWebhookClickUp, barrer, procesarAvisos, procesarCopias } from '../captacion-whatsapp/proceso.ts';
 import { ensureCaptacionWhatsApp } from '../captacion-whatsapp/schema.ts';
+import { crearVigilante } from '../captacion-whatsapp/vigilante.ts';
 
 vi.mock('../netelip/processing.ts', () => ({ notifyTech: vi.fn(async () => undefined) }));
 
@@ -75,7 +76,7 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
   });
 
   beforeEach(async () => {
-    await pool.query('TRUNCATE captacion_whatsapp_avisos, captacion_lead_espera, captacion_clickup_inbox; UPDATE captacion_estado SET linea_base_en = NULL, ultimo_barrido_en = NULL');
+    await pool.query('TRUNCATE captacion_whatsapp_avisos, captacion_lead_espera, captacion_clickup_inbox; UPDATE captacion_estado SET linea_base_en = NULL, ultimo_barrido_en = NULL, ultimo_ciclo_ok_en = NULL, reinicio_vigilante_en = NULL, alerta_abierta_en = NULL');
     tareas = new Map();
     clickup = clickupFalso(tareas);
   });
@@ -96,6 +97,38 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
     expect(await avisos()).toEqual([]);
     const { rows: [estado] } = await pool.query('SELECT ultimo_barrido_en FROM captacion_estado');
     expect(estado.ultimo_barrido_en).toEqual(new Date('2026-11-13T09:00:00Z'));
+  });
+
+  it('vigilante: guarda el latido, reinicia como mucho una vez por hora y recuerda la alerta abierta tras el reinicio', async () => {
+    let t = Date.now();
+    const alertas: string[] = [];
+    const salidas: number[] = [];
+    const nuevo = () => crearVigilante({ pool, alertar: async (x) => { alertas.push(x); }, salir: (c) => { salidas.push(c); }, ahora: () => t });
+    const ciclos = ['barrido de leads en espera'];
+    const primero = nuevo();
+    await primero.arrancar(ciclos);
+    await primero.fin({ nombre: ciclos[0], ok: true, colgado: false, error: null, inicio: new Date(t), fin: new Date(t) });
+    const estado = async () => (await pool.query('SELECT ultimo_ciclo_ok_en, reinicio_vigilante_en, alerta_abierta_en FROM captacion_estado')).rows[0];
+    expect((await estado()).ultimo_ciclo_ok_en).not.toBeNull();
+
+    t += 16 * 60_000;
+    await primero.revisar();
+    expect(salidas).toEqual([1]);
+    expect((await estado()).alerta_abierta_en).not.toBeNull();
+
+    // El backend vuelve a arrancar: no repite la alerta (ya la mandó el vigilante) y no reinicia otra vez en la misma hora.
+    alertas.length = 0;
+    const segundo = nuevo();
+    await segundo.arrancar(ciclos);
+    expect(alertas).toEqual([]);
+    t += 16 * 60_000;
+    await segundo.revisar();
+    expect(salidas).toEqual([1]);
+
+    // Cuando vuelve a ir bien avisa de la recuperación y cierra la alerta en la base.
+    await segundo.fin({ nombre: ciclos[0], ok: true, colgado: false, error: null, inicio: new Date(t), fin: new Date(t) });
+    expect(alertas).toEqual([expect.stringMatching(/recuperad/i)]);
+    expect((await estado()).alerta_abierta_en).toBeNull();
   });
 
   it('Lead nuevo en espera: recibe la plantilla aprobada y queda registrado como enviado', async () => {

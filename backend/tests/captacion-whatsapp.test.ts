@@ -412,6 +412,20 @@ describe('receptores de webhooks', async () => {
     expect(kick).toHaveBeenCalled();
   });
 
+  it('/health/captacion: 404 apagado; 200 o 503 según el vigilante, sin datos de leads', async () => {
+    expect((await request(montar(null).app).get('/health/captacion')).status).toBe(404);
+    const query = vi.fn();
+    let ok = true;
+    const app = express();
+    app.use(crearRouterWebhooks({ query } as never, configCaptacionDesdeEnv(env), vi.fn(), () => ({ ok, ciclos: { barrido: { ultimo_ok_en: null, errores_seguidos: 0 } } })));
+    expect((await request(app).get('/health/captacion')).status).toBe(200);
+    ok = false;
+    const caido = await request(app).get('/health/captacion');
+    expect(caido.status).toBe(503);
+    expect(caido.body).toEqual({ ok: false, ciclos: { barrido: { ultimo_ok_en: null, errores_seguidos: 0 } } });
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('ClickUp sin secreto configurado: 503, nunca un receptor abierto', async () => {
     const { app } = montar(configCaptacionDesdeEnv({ ...env, CAPTACION_CLICKUP_WEBHOOK_SECRET: '' }));
     expect((await request(app).post('/webhook/captacion/clickup').send({})).status).toBe(503);

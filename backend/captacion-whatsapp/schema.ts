@@ -86,5 +86,10 @@ export async function ensureCaptacionWhatsApp(pool: Consultable): Promise<void> 
       ultimo_barrido_en TIMESTAMPTZ
     );
     INSERT INTO captacion_estado (singleton) VALUES (TRUE) ON CONFLICT DO NOTHING;
+    -- Vigilante (07/12/2026, tras el cuelgue del 03/12): último ciclo bueno (latido), último reinicio automático (como
+    -- mucho uno por hora) y alerta abierta a Tech LyN pendiente de avisar de que se ha recuperado. Ver vigilante.ts.
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS ultimo_ciclo_ok_en TIMESTAMPTZ;
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS reinicio_vigilante_en TIMESTAMPTZ;
+    ALTER TABLE captacion_estado ADD COLUMN IF NOT EXISTS alerta_abierta_en TIMESTAMPTZ;
   `);
 }

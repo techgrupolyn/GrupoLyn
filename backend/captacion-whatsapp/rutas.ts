@@ -7,6 +7,7 @@ import { firmaClickUpValida } from './clickup.ts';
 import { estadosDelWebhook, firmaMetaValida } from './cloud-api.ts';
 import type { ConfigCaptacion } from './config.ts';
 import { aceptarWebhookClickUp, aplicarEstados } from './proceso.ts';
+import type { Salud } from './vigilante.ts';
 
 const crudo = express.raw({ type: () => true, limit: '1mb' });
 
@@ -18,8 +19,15 @@ function json(req: Request): unknown {
   }
 }
 
-export function crearRouterWebhooks(pool: Pick<Pool, 'query'>, config: ConfigCaptacion | null, kick: () => void): Router {
+export function crearRouterWebhooks(pool: Pick<Pool, 'query'>, config: ConfigCaptacion | null, kick: () => void, salud: (() => Salud) | null = null): Router {
   const router = express.Router();
+
+  // Para el monitor externo: 503 si algún ciclo lleva más de 15 min sin terminar bien. Sin datos de leads ni errores.
+  router.get('/health/captacion', (_req, res) => {
+    if (!config || !salud) return res.status(404).end();
+    const estado = salud();
+    res.status(estado.ok ? 200 : 503).json(estado);
+  });
 
   router.post('/webhook/captacion/clickup', crudo, async (req, res) => {
     if (!config) return res.status(404).end();
