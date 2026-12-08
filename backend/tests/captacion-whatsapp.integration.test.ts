@@ -87,6 +87,17 @@ describe.skipIf(!databaseUrl)('Captación · WhatsApp a leads en espera en Postg
     expect(await avisos()).toEqual([]);
   });
 
+  it('CA-1: un barrido abortado por el tiempo máximo deja de registrar entradas y no se da por hecho', async () => {
+    await barrer(pool, clickup, new Date('2026-11-13T09:00:00Z'));   // línea base vacía
+    tareas.set('t1', { etapa: 'o1', telefono: '612345678', actualizada: Date.now() });
+    const control = new AbortController();
+    control.abort(new Error('barrido superó 4 min'));
+    await expect(barrer(pool, clickup, new Date(), control.signal)).rejects.toThrow('superó 4 min');
+    expect(await avisos()).toEqual([]);
+    const { rows: [estado] } = await pool.query('SELECT ultimo_barrido_en FROM captacion_estado');
+    expect(estado.ultimo_barrido_en).toEqual(new Date('2026-11-13T09:00:00Z'));
+  });
+
   it('Lead nuevo en espera: recibe la plantilla aprobada y queda registrado como enviado', async () => {
     await barrer(pool, clickup);   // línea base vacía
     tareas.set('t1', { etapa: 'o1', telefono: '+34 612 34 56 78', actualizada: Date.now() });

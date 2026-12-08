@@ -98,7 +98,8 @@ export async function procesarInbox(pool: Db, clickup: ClienteClickUp, limite = 
 
 // --- Barrido -------------------------------------------------------------------------------------
 
-export async function barrer(pool: Db, clickup: ClienteClickUp, ahora = new Date()): Promise<{ nuevas: number; salidas: number; linea_base: number }> {
+/** `signal`: abortado por el tiempo máximo del ciclo, deja de registrar entradas y no marca el barrido como hecho. */
+export async function barrer(pool: Db, clickup: ClienteClickUp, ahora = new Date(), signal?: AbortSignal): Promise<{ nuevas: number; salidas: number; linea_base: number }> {
   const inicio = ahora;
   const tareas = await clickup.enEspera();
   const { rows: [estado] } = await pool.query<{ linea_base_en: Date | null }>('SELECT linea_base_en FROM captacion_estado');
@@ -112,6 +113,7 @@ export async function barrer(pool: Db, clickup: ClienteClickUp, ahora = new Date
   const yaEnEspera = new Set(rows.map((r) => r.clickup_task_id));
   let nuevas = 0;
   for (const tarea of tareas) {
+    signal?.throwIfAborted();
     if (yaEnEspera.has(tarea.id)) continue;
     // Fecha: la mayor entre el inicio del barrido y la última actualización de la tarea (reloj de ClickUp), para
     // que el webhook de esta misma entrada, si llega después, cuente como la misma solicitud.
@@ -121,6 +123,7 @@ export async function barrer(pool: Db, clickup: ClienteClickUp, ahora = new Date
   }
   let salidas = 0;
   for (const row of rows) {
+    signal?.throwIfAborted();
     // Solo si ya estaba en espera antes de empezar el barrido: una entrada aplicada mientras tanto no se deshace.
     if (enClickUp.has(row.clickup_task_id) || row.cambio_en.getTime() >= inicio.getTime()) continue;
     if (await registrarSalida(pool, row.clickup_task_id, inicio)) salidas++;

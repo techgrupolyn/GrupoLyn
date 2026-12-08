@@ -28,6 +28,12 @@ Meta ──webhook firmado──► /webhook/whatsapp-cloud ──► entregado 
 - **Una solicitud = una entrada en e1.** Mismo `history_item` de ClickUp, o un lead que ya consta en espera desde
   antes de esa fecha, es la misma solicitud: no se reenvía. Si sale de e1 y vuelve, es una solicitud nueva y sí se
   envía. Webhook y barrido se coordinan con un bloqueo por lead (`FOR UPDATE`), así que no se pisan.
+- **ClickUp lento o colgado:** cada petición a ClickUp espera hasta 60 s y, si se agota el tiempo, falla la red o
+  responde 429/5xx, se repite una vez. Cada ciclo en segundo plano (barrido, bandeja, envíos) tiene un tiempo máximo
+  de 4 min (`ciclos.ts`): al superarlo se aborta, el log dice «Error en … superó 4 min sin terminar» y el siguiente
+  sale a su hora. Captación usa su propio pool de PostgreSQL (3 conexiones) con límites: 10 s para conseguir
+  conexión, 30 s por consulta y 10 s esperando un bloqueo. Antes de esto, un barrido colgado el 03/12/2026 dejó
+  cuatro días sin avisos y sin ningún error en el log.
 - **Línea base:** el primer barrido marca los leads que **ya** estaban en e1 al activar el módulo y **no** les
   escribe. Solo reciben aviso las entradas posteriores.
 - **Teléfono:** campo `contact_phone_number`, normalizado a E.164 (España por defecto). Sin teléfono, con uno no

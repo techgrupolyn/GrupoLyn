@@ -83,12 +83,36 @@ export type ClienteClickUp = {
   esDeLaLista(tarea: Tarea): boolean;
 };
 
-export function crearClienteClickUp(config: ConfigCaptacion['clickup'], fetcher: typeof fetch = fetch): ClienteClickUp {
-  const pedir = async <T>(ruta: string): Promise<T | null> => {
-    const response = await fetcher(`${API}${ruta}`, { headers: { Authorization: config.token }, signal: AbortSignal.timeout(30_000) });
+/**
+ * Tiempo de espera por petición y pausa antes del único reintento. En producción (07/12/2026) la lista de leads en
+ * e1 tardó a veces más de 30 s en responder y se perdían barridos enteros: 60 s y un reintento lo absorben.
+ */
+export type OpcionesClickUp = { timeoutMs?: number; esperaReintentoMs?: number };
+
+/** Fallos pasajeros: tiempo agotado, red caída, 429 (límite de peticiones) o 5xx. Un 4xx no mejora reintentando. */
+function esPasajero(error: unknown): boolean {
+  if (error instanceof ErrorClickUp) return error.status === 429 || (error.status !== null && error.status >= 500);
+  const nombre = (error as Error)?.name;
+  return nombre === 'TimeoutError' || nombre === 'AbortError' || error instanceof TypeError;
+}
+
+export function crearClienteClickUp(config: ConfigCaptacion['clickup'], fetcher: typeof fetch = fetch, opciones: OpcionesClickUp = {}): ClienteClickUp {
+  const timeoutMs = opciones.timeoutMs ?? 60_000;
+  const esperaReintentoMs = opciones.esperaReintentoMs ?? 2_000;
+  const pedirUnaVez = async <T>(ruta: string): Promise<T | null> => {
+    const response = await fetcher(`${API}${ruta}`, { headers: { Authorization: config.token }, signal: AbortSignal.timeout(timeoutMs) });
     if (response.status === 404) return null;
     if (!response.ok) throw new ErrorClickUp(`ClickUp respondió ${response.status} en ${ruta.split('?')[0]}`, response.status);
     return await response.json() as T;
+  };
+  const pedir = async <T>(ruta: string): Promise<T | null> => {
+    try {
+      return await pedirUnaVez<T>(ruta);
+    } catch (error) {
+      if (!esPasajero(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, esperaReintentoMs));
+      return await pedirUnaVez<T>(ruta);
+    }
   };
   let campos: Promise<CamposLista> | null = null;
   const leerCampos = () => {

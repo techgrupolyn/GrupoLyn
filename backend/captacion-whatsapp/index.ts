@@ -6,7 +6,8 @@
 //
 // Apagado por defecto: sin CAPTACION_WHATSAPP_ENABLED=true y CLICKUP_API_TOKEN, los receptores responden 404 y no
 // arranca ningún proceso.
-import type { Pool } from 'pg';
+import pg, { type Pool } from 'pg';
+import { crearCiclo } from './ciclos.ts';
 import { crearClienteClickUp, type ClienteClickUp } from './clickup.ts';
 import { crearEnviador, type Enviar } from './cloud-api.ts';
 import { configCaptacionDesdeEnv } from './config.ts';
@@ -19,13 +20,22 @@ export { registrarApiCaptacion } from './rutas.ts';
 const INTERVALO_INBOX_MS = 5_000;
 const INTERVALO_AVISOS_MS = 10_000;
 
-function unaVez(nombre: string, tarea: () => Promise<unknown>): () => void {
-  let enCurso = false;
-  return () => {
-    if (enCurso) return;
-    enCurso = true;
-    tarea().catch((error) => console.error(`[captacion] Error en ${nombre}:`, (error as Error).message)).finally(() => { enCurso = false; });
-  };
+/**
+ * Pool de PostgreSQL propio de Captación, con límites. El pool general del backend no tiene ninguno: esperar un cliente
+ * libre, una consulta bloqueada por un FOR UPDATE o un socket medio caído podía colgar un ciclo para siempre (causa
+ * más probable del 03/12/2026). Con pool propio, Captación tampoco puede dejar sin conexiones al resto del backend.
+ */
+export function crearPoolCaptacion(connectionString: string): Pool {
+  return new pg.Pool({
+    connectionString,
+    max: 3,
+    connectionTimeoutMillis: 10_000,   // esperar un cliente libre
+    idleTimeoutMillis: 30_000,
+    keepAlive: true,                   // detecta sockets medio caídos
+    statement_timeout: 30_000,         // lo corta PostgreSQL
+    lock_timeout: 10_000,              // esperar un FOR UPDATE de otro
+    query_timeout: 35_000,             // lo corta el cliente si el servidor no contesta
+  });
 }
 
 export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = process.env, deps: { clickup?: ClienteClickUp; enviar?: Enviar | null } = {}) {
@@ -34,19 +44,19 @@ export function createCaptacionWhatsApp(pool: Pool, env: NodeJS.ProcessEnv = pro
   const clickup = config ? deps.clickup ?? crearClienteClickUp(config.clickup) : null;
   const enviar = deps.enviar !== undefined ? deps.enviar : config?.cloud ? crearEnviador(config.cloud) : null;
 
-  const avisos = unaVez('envío de avisos', async () => {
+  const avisos = crearCiclo('envío de avisos', async (signal) => {
     if (!config) return;
-    while ((await procesarAvisos(pool, config, enviar)) > 0) { /* siguiente lote */ }
-    while ((await procesarCopias(pool, config, enviar)) > 0) { /* siguiente lote */ }
+    while (!signal.aborted && (await procesarAvisos(pool, config, enviar)) > 0) { /* siguiente lote */ }
+    while (!signal.aborted && (await procesarCopias(pool, config, enviar)) > 0) { /* siguiente lote */ }
   });
-  const inbox = unaVez('bandeja de ClickUp', async () => {
+  const inbox = crearCiclo('bandeja de ClickUp', async (signal) => {
     if (!clickup) return;
-    while ((await procesarInbox(pool, clickup)) > 0) { /* siguiente lote */ }
+    while (!signal.aborted && (await procesarInbox(pool, clickup)) > 0) { /* siguiente lote */ }
     avisos();
   });
-  const barrido = unaVez('barrido de leads en espera', async () => {
+  const barrido = crearCiclo('barrido de leads en espera', async (signal) => {
     if (!clickup) return;
-    const r = await barrer(pool, clickup);
+    const r = await barrer(pool, clickup, new Date(), signal);
     if (r.nuevas || r.salidas || r.linea_base) console.log(JSON.stringify({ msg: 'captacion_barrido', ...r }));
     if (r.nuevas) avisos();
   });

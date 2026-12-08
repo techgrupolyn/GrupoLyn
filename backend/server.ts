@@ -35,7 +35,7 @@ import { hashPassword, verifyPassword } from './contrasenas.ts';
 import { esConsultor } from './rol-consultor.ts';
 import { iniciarWebhookCaptacion } from './netelip/captacion/webhook-ruta.ts';
 import { createReunionesWorkers, ensureReunionesMeet } from './reuniones-meet/index.ts';
-import { createCaptacionWhatsApp, ensureCaptacionWhatsApp, registrarApiCaptacion } from './captacion-whatsapp/index.ts';
+import { createCaptacionWhatsApp, crearPoolCaptacion, ensureCaptacionWhatsApp, registrarApiCaptacion } from './captacion-whatsapp/index.ts';
 import { createMarketingWorker, ensureMarketing, registerMarketing } from './marketing/index.ts';
 import { idCarpetaDrive } from './netelip/entrenador/drive.ts';
 import { ensureProjectMeetingSchema, registerProjectMeetingRoutes, refreshProjectMeetings, syncProjectMeeting } from './meeting-project-workflow.ts';
@@ -242,8 +242,8 @@ app.use('/api/club/protocolos', express.json({ limit: '20kb' }), createClubProto
 // Webhook de ClickUp de la captación ABCD: lee el cuerpo en bruto (firma HMAC), así que va antes del express.json global.
 iniciarWebhookCaptacion(app, pool);
 // Captación (aviso por WhatsApp a leads en e1 EN ESPERA): sus webhooks verifican la firma sobre el cuerpo crudo,
-// así que van antes de express.json.
-const captacionWhatsApp = createCaptacionWhatsApp(pool);
+// así que van antes de express.json. Usa su propio pool, con límites de tiempo (ver crearPoolCaptacion).
+const captacionWhatsApp = createCaptacionWhatsApp(crearPoolCaptacion(process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/superagente'));
 app.use(captacionWhatsApp.router);
 app.use(express.json({ limit: '10mb' }));
 
