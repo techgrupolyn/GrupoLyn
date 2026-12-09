@@ -28,8 +28,8 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
   const projectId = `qa-project-${artifactId}`;
   let userId: number;
   const secret = 'isolated-qa-session-secret';
-  const payload = Buffer.from(JSON.stringify({ usuario: 'qa', nombre: 'Revisor QA', rol: 'superadmin', exp: Date.now() + 3600000 })).toString('base64url');
-  const authorization = `Bearer ${payload}.${createHmac('sha256', secret).update(payload).digest('base64url')}`;
+  let authorization: string;
+  let reviewerId: number | undefined;
   const endpoint = `/api/meetings/${artifactId}`;
 
   beforeAll(async () => {
@@ -47,6 +47,15 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
     server = await import('../server.ts');
     await server.pool.query(await readFile(new URL('../../schema.sql', import.meta.url), 'utf8'));
     await server.ensureDatabaseSchema();
+    const { hashPassword } = await import('../contrasenas.ts');
+    const password = randomUUID();
+    const reviewer = await server.pool.query(
+      "INSERT INTO usuarios(usuario, nombre, rol, auth_provider, password_hash) VALUES ('qa', 'Revisor QA', 'superadmin', 'local', $1) RETURNING id",
+      [hashPassword(password)],
+    );
+    reviewerId = reviewer.rows[0].id;
+    const login = await request(server.app).post('/api/auth/ceo-login').send({ usuario: 'qa', password }).expect(200);
+    authorization = `Bearer ${login.body.token}`;
     await server.pool.query(`INSERT INTO google_drive_connections (id, google_email, access_token_encrypted, refresh_token_encrypted, created_by) VALUES ($1, $2, 'unused', 'unused', 'qa')`, [connectionId, `${connectionId}@example.test`]);
     await server.pool.query("UPDATE google_drive_connections SET access_token_encrypted = $2, expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1", [connectionId, encryptGoogleDriveSecret('synthetic-qa-token', process.env.GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY)]);
     await server.pool.query(`INSERT INTO google_drive_folders (id, connection_id, google_folder_id, label, created_by) VALUES ($1::uuid, $2, $1::text, 'Carpeta QA', 'qa')`, [folderId, connectionId]);
@@ -63,6 +72,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
       try {
         await server.pool.query('DELETE FROM google_drive_connections WHERE id = $1', [connectionId]);
         await server.pool.query('DELETE FROM usuarios WHERE id = $1', [userId]);
+        await server.pool.query('DELETE FROM usuarios WHERE id = $1', [reviewerId]);
         await server.pool.query('DELETE FROM empleados WHERE id = $1', [employeeId]);
         await server.pool.query('DELETE FROM proyectos WHERE id = $1', [projectId]);
         await server.pool.query('DELETE FROM organigrama_cargos WHERE id = ANY($1::varchar[])', [[`${employeeId}-pmc`, `${employeeId}-operations`, `${employeeId}-director`]]);
