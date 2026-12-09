@@ -76,7 +76,9 @@ export function verifyTelegramCitations(output:string,maskedPrompt:string){
    const fragment=literalForm(cells[1].replace(/\\\|/gu,'|').replace(/^["«“]|["»”]$/gu,''));
    const messages=maskedPrompt.slice(sourceStart+1).split(/(?=^\[\d{4}-\d{2}-\d{2}T)/mu);
    const quoted=fragment&&messages.some(message=>{
-    const match=message.match(/^\[[^\]\n]+\] [^:\n]+: ([\s\S]*)$/u);
+    // A masked sender can contain a colon inside [PERSONA:…]. Only the
+    // separator after the entire sender starts the message body.
+    const match=message.match(/^\[[^\]\n]+\] (?:[^\[\]:\n]|\[[^\]\n]+\])+: ([\s\S]*)$/u);
     return match&&literalForm(match[1].replace(/\s*\[Adjunto [^\n]*contenido binario no interpretado\]\s*$/u,'')).includes(fragment);
    });
    if(labels[2]!=='mensaje del periodo'||!quoted)throw Error('telegram_evidence_not_verified');

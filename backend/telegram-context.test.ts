@@ -130,3 +130,18 @@ test('ordinary conversations retry once and quote only the masked message body',
   await assert.rejects(run([bad,bad]),TelegramEvidenceError);
  }
 });
+
+test('neutral citations use the body after a masked author, and stay within a single message',()=>{
+ const a='[PERSONA:1234567890abcdef]', b='[PERSONA:fedcba0987654321]';
+ const source=['Origen: Telegram.',
+  '[2026-12-09T03:40:00Z] Equipo LYN '+a+': ¿Podéis revisar esta consulta?',
+  '[2026-12-09T03:41:00Z] '+b+': Revisaremos el caso.\nGracias por avisar.'
+ ].join('\n');
+ const quote=(text:string)=>evidenceTable(['| Comunicación | "'+text+'" | Mensaje del periodo |']);
+ for(const text of ['¿Podéis revisar esta consulta?','Revisaremos el caso. Gracias por avisar.']){
+  assert.equal(verifyTelegramCitations(quote(text),source).validation.verifiedQuotes,1);
+ }
+ for(const text of [a,b,'2026-12-09T03:40:00Z','esta consulta? Revisaremos','Está aprobado.']){
+  assert.throws(()=>verifyTelegramCitations(quote(text),source),/telegram_evidence_not_verified/);
+ }
+});
