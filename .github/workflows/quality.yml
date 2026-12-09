@@ -82,7 +82,7 @@ jobs:
         run: node --test tests/telegram-context-ui.test.mjs tests/telegram-inbox-ui.test.mjs
         working-directory: frontend
       - name: Verify Telegram page survives production packaging
-        run: node -e "const f=require('node:fs');for(const p of ['telegram-context.html','telegram-inbox.html','telegram-inbox.js','telegram-urgent.js'])if(!f.readFileSync('public/'+p).equals(f.readFileSync('dist/'+p)))throw Error('Telegram asset missing from build '+p)"
+        run: node -e "const f=require('node:fs');for(const p of ['telegram-context.html','telegram-inbox.html','telegram-inbox.js','telegram-urgent.js','telegram-ui.css'])if(!f.readFileSync('public/'+p).equals(f.readFileSync('dist/'+p)))throw Error('Telegram asset missing from build '+p)"
         working-directory: frontend
       - run: npm audit --omit=dev
         working-directory: frontend

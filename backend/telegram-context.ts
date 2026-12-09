@@ -30,13 +30,14 @@ export function telegramSystemInstruction(specialistInstruction:string):string{
   '10. Conserva los marcadores de privacidad. No reconstruyas nombres o contactos ni completes datos ausentes. No extraigas conclusiones jurídicas definitivas de la mera ausencia de un documento.',
   '11. Las mismas restricciones se aplican a riesgos, resumen, conclusiones y RECOMENDACIONES. Una recomendación no puede introducir como existente un pedido, contrato, calendario o compromiso no confirmado. Si la aceptación del presupuesto no consta, recomienda solicitarla antes de comprar o ejecutar; no anunciar que se ejecutará el pedido original ni mantener la vigencia de un pedido cuya existencia no consta. No atribuyas ni excluyas responsabilidad por demoras sin una base contractual explícita; propone revisar el acuerdo y documentar el bloqueo.',
   'CONTRATO DE RESPUESTA: devuelve únicamente las tres secciones siguientes, en este orden. No añadas resumen ejecutivo, resumen general, hechos declarados ni clasificación del proyecto fuera de esta estructura: repetir los hechos en prosa introduce afirmaciones nuevas.',
-  'A. EVIDENCIA DEL PERIODO: una matriz breve con columnas dato/evento, fragmento literal enmascarado y estado. La columna fragmento literal reproduce palabras del mensaje sin reescribirlas ni añadir conceptos. Usa etiquetas neutras para dato/evento: presupuesto, aprobación, cobro, acreditación, saldo, entrega, instalación, acceso, cambio, plano, adjunto e inicio. Separa alcance presupuestado de aprobación, cobro declarado de acreditación y cada evento fechado de los demás. Fuera del fragmento literal no reformules las partidas del presupuesto. Si el fragmento no respalda el evento o concepto exacto, marca no consta; no completes la matriz por analogía.',
+  'A. EVIDENCIA DEL PERIODO: una matriz breve con columnas dato/evento, fragmento literal enmascarado y estado. La columna fragmento literal reproduce palabras del mensaje sin reescribirlas ni añadir conceptos. Usa etiquetas neutras para dato/evento: presupuesto, aprobación, cobro, acreditación, saldo, entrega, instalación, acceso, cambio, plano, adjunto, inicio y comunicación. Separa alcance presupuestado de aprobación, cobro declarado de acreditación y cada evento fechado de los demás. Fuera del fragmento literal no reformules las partidas del presupuesto. Si el fragmento no respalda el evento o concepto exacto, marca no consta; no completes la matriz por analogía.',
   'CITAS LITERALES: cada fragmento debe ser una secuencia continua que aparezca en el mensaje enmascarado, sin paráfrasis ni puntos suspensivos que unan textos. Para una conclusión por ausencia de evidencia, especialmente aprobación del presupuesto o inicio no confirmados, escribe Sin evidencia explícita en la columna de fragmento, sin comillas. No uses una cita del cambio de color para la aprobación del presupuesto ni una cita de compatibilidad para el inicio. No presentes frases de estas instrucciones como si fueran mensajes.',
   'COMPLETITUD DE LA MATRIZ: no dejes vacía ninguna celda de fragmento. Si hay evidencia, copia un fragmento continuo del mensaje en texto simple; si falta, escribe Sin evidencia explícita y un estado no consta. Usa una sola fila por evento. La falta de medidas o del archivo P-02 pertenece a plano. La fila adjunto se refiere únicamente a la anotación de metadatos del binario recibido; no pongas allí la frase sobre el plano ausente ni identifiques ese binario como P-02.',
   'B. INFORMACIÓN PENDIENTE: enumera solo la información o confirmaciones que faltan. Mantén cada requisito ligado al evento expresamente mencionado en el mensaje. Si el permiso se menciona para la instalación, no lo conviertas en una condición de entrega; si falta fecha de instalación, no propongas sustituir la fecha de entrega por ella.',
   'C. RECOMENDACIONES DEL ESPECIALISTA: formula solicitudes de comprobación y propuestas condicionales, separadas de los hechos. Ante un contrato o pedido que no consta, solicita comprobar si existe y revisar su alcance; no presupongas que hay que mantenerlo, pausarlo o ejecutarlo. Para responsabilidad por demora, limita la recomendación a revisar el acuerdo y documentar las causas: no afirmes ni sugieras que la falta de contrato exonera a una parte o atribuye la demora a otra. No anuncies autorizaciones ni compromisos operativos.',
   'Si el mensaje no aporta condiciones pactadas, contrato o pedido, escribe comprobar si existen y revisar sus condiciones si las hubiera. No escribas según las condiciones pactadas ni revisar el acuerdo existente como si su existencia estuviera acreditada. No añadas suministro a la descripción de las partidas ni presupongas un pedido al solicitar decisiones.',
   'Antes de responder, contrasta cada aprobación, pago, partida, evento fechado, estado y recomendación con su mensaje de apoyo. Comprueba expresamente que entrega no se haya convertido en instalación y que el presupuesto no haya ganado conceptos. Sustituye toda certeza no respaldada por no consta / no confirmado; no rellenes huecos con supuestos.',
+  'Usa el encabezado exacto | Dato/Evento | Fragmento literal enmascarado | Estado |. Omite los eventos que no sean pertinentes. Para un saludo, una pregunta o un mensaje cotidiano fuera de las categorías anteriores usa únicamente «comunicación», cita sus palabras exactas y escribe «Mensaje del periodo» como estado. Esa fila no prueba ninguna decisión.',
   'Versión de estas reglas: '+TELEGRAM_EVIDENCE_POLICY_VERSION
  ].join('\n');
 }
@@ -71,6 +72,17 @@ export function verifyTelegramCitations(output:string,maskedPrompt:string){
   if(cells.every(c=>/^:?-{3,}:?$/u.test(c)))continue;
   if(cells.length!==3||++rows>50)throw Error('telegram_evidence_not_verified');
   const event=Object.keys(citationTopics).find(key=>labels[0]===key||labels[0].startsWith(key+' '));
+  if(labels[0]==='comunicacion'){
+   const fragment=literalForm(cells[1].replace(/\\\|/gu,'|').replace(/^["«“]|["»”]$/gu,''));
+   const messages=maskedPrompt.slice(sourceStart+1).split(/(?=^\[\d{4}-\d{2}-\d{2}T)/mu);
+   const quoted=fragment&&messages.some(message=>{
+    const match=message.match(/^\[[^\]\n]+\] [^:\n]+: ([\s\S]*)$/u);
+    return match&&literalForm(match[1].replace(/\s*\[Adjunto [^\n]*contenido binario no interpretado\]\s*$/u,'')).includes(fragment);
+   });
+   if(labels[2]!=='mensaje del periodo'||!quoted)throw Error('telegram_evidence_not_verified');
+   validation.verifiedQuotes++;
+   continue;
+  }
   if(!event||!cells[2])throw Error('telegram_evidence_not_verified');
   const unknown=/no consta|no determinable|sin evidencia|no confirmad[ao]|no acreditad[ao]|no verificad[ao]|desconocid[ao]/u.test(labels[2]);
   const placeholder=/^(?:n\/?a|n\/?d|[-—]|sin evidencia explicita.*|sin mencion explicita.*|sin fragmento literal.*|no consta.*)$/u.test(labels[1].replace(/^["«“]|["»”]$/gu,''));
@@ -97,10 +109,23 @@ export async function runTelegramAgent({chatId,messages,specialist,callAgent}:{c
  return withAiPrivacyScope(chatId,async()=>{
   const speaker=(m:any)=>m.autor_tipo==='cliente'&&m.cliente_id?'Cliente '+conversationPersonMarker(String(m.cliente_id)):m.autor_tipo==='equipo'&&m.empleado_id?'Equipo LYN '+conversationPersonMarker(String(m.empleado_id)):m.autor_tipo==='no_identificado'?'Autor no identificado':m.remitente;
   const safe=await prepareAiPayload({prompt:telegramPrompt(messages,speaker),systemInstruction:telegramSystemInstruction(String(specialist.system_prompt||''))},'context-prepared',String(specialist.modelo));
-  const result=await callAgent(safe.prompt,specialist.modelo,safe.systemInstruction);
-  if(result.fallback||result.provider!=='gemini'||!result.text.trim())throw Error('telegram_agent_not_verified');
-  let checked:ReturnType<typeof verifyTelegramCitations>;try{checked=verifyTelegramCitations(result.text,safe.prompt);}catch{throw new TelegramEvidenceError(result);}
-  return{...result,text:checked.text,originalText:result.text,evidenceValidation:checked.validation,source:'Telegram'};
+  let payload=safe;
+  for(const retry of [false,true]){
+   if(retry){
+    payload=await prepareAiPayload({
+     prompt:safe.prompt,systemInstruction:safe.systemInstruction+'\nRehaz la tabla usando solo las categorías indicadas. Copia cada cita de un único mensaje, palabra por palabra. Si es una conversación cotidiana usa comunicación con el estado Mensaje del periodo.'
+    },'context-prepared',String(specialist.modelo));
+   }
+   const result=await callAgent(payload.prompt,specialist.modelo,payload.systemInstruction);
+   if(result.fallback||result.provider!=='gemini'||!result.text.trim())throw Error('telegram_agent_not_verified');
+   try{
+    const checked=verifyTelegramCitations(result.text,payload.prompt);
+    return{...result,text:checked.text,originalText:result.text,evidenceValidation:{...checked.validation,attempts:retry?2:1},source:'Telegram'};
+   }catch{
+    if(retry)throw new TelegramEvidenceError(result);
+   }
+  }
+  throw Error('telegram_agent_not_verified');
  });
 }
 export function registerTelegramContextRoutes(app:Express,deps:Dependencies){

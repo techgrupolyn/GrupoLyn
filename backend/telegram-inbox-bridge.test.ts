@@ -8,8 +8,8 @@ test('CEO inbox uses signed session and one active canonical employee, never a b
   session=null;assert.equal((await send()).status,401);session={id:7};
   assert.equal((await send(undefined,{origin:'https://attacker.test'})).status,403);
   assert.equal((await send({operation:'sql',data:{}})).status,400);
-  identity=[];assert.equal((await send()).status,403);identity=[{id:'a'},{id:'b'}];assert.equal((await send()).status,403);
-  identity=[{id:'aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb'}];assert.equal((await send()).status,200);assert.equal(calls.length,1);
+  identity=[];assert.deepEqual(await (await send({operation:"access"})).json(),{available:false});assert.equal((await send()).status,403);identity=[{id:'a'},{id:'b'}];assert.equal((await send()).status,403);
+  identity=[{id:'aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb'}];assert.deepEqual(await (await send({operation:'access'})).json(),{available:true});assert.equal(calls.length,0);assert.equal((await send()).status,200);assert.equal(calls.length,1);
   assert.equal(calls[0].url,'https://notificaciones.grupolyn.com/api/telegram/team-inbox');assert.equal(JSON.parse(calls[0].init.body).actor_id,identity[0].id);assert.equal(calls[0].init.redirect,'error');
  }finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}
 });
