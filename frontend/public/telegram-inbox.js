@@ -11,6 +11,9 @@ function resetAccess(message) {
   requestVersion++;
   generation++;
   state = {issues: [], people: []};
+  $('accessScope').textContent = message ? 'Acceso sin confirmar' : 'Comprobando acceso';
+  $('accessScope').classList.remove('connected');
+  for (let i=0;i<4;i++) $('metric'+i).textContent='—';
   edits.clear(); selection.clear(); attempted.clear();
   for (const id of ['issues','context','policy','page','confirmation']) $(id).replaceChildren();
   for (const id of ['project','responsible','group']) $(id).replaceChildren($(id).options[0]);
@@ -41,7 +44,11 @@ async function api(operation, data = {}) {
 function filters(){return{view:$('view').value,group_id:$('group').value,project_id:$('project').value,responsible_id:$('responsible').value,priority:$('priority').value,specialist:$('specialist').value,age_days:$('age').value,offset:page*20};}
 async function action(operation,data){busy=true;status('Comprobando…');try{await api(operation,data);if(['edit','draft'].includes(operation))edits.delete(data.id);selection.clear();$('confirmation').hidden=true;await load();if(ready)status('Operación registrada.');}catch(e){status(e.message);}finally{busy=false;}}
 function options(select,items,value,text){const prior=select.value;select.replaceChildren(select.options[0]);for(const item of items)select.add(new Option(text(item),value(item)));select.value=prior;}
-async function load(){if(!ready)return;loading++;const version=++requestVersion;try{const result=await api('workspace',filters());if(version!==requestVersion)return;state=result;options($('project'),result.projects||[],p=>p.id,p=>p.nombre);options($('responsible'),Array.from(new Map(result.people.map(p=>[p.person_id,p])).values()),p=>p.person_id,p=>p.person_name);$('policy').textContent=result.policyReady?'Se aplican las reglas versionadas revisadas por el equipo.':'Reglas de urgencia/reparto pendientes: revisa manualmente la prioridad y la asignación. No se ha supuesto su aprobación.';render();$('page').textContent='Página '+(page+1)+' · '+result.total+' asuntos';$('previous').disabled=page===0;$('next').disabled=(page+1)*20>=result.total;if(!busy)void prepareMissing();}catch(e){status(e.message);}finally{loading--;}}
+async function load(){if(!ready)return;loading++;const version=++requestVersion;try{const result=await api('workspace',filters());if(version!==requestVersion)return;state=result;
+ $('accessScope').textContent='Bandeja conectada';$('accessScope').classList.add('connected');
+ const counts=[result.total,result.issues.filter(i=>i.priority==='urgente').length,result.issues.filter(i=>!i.responsible_id).length,result.issues.filter(i=>i.state==='draft').length];
+ counts.forEach((count,index)=>$('metric'+index).textContent=Number(count).toLocaleString('es-ES'));
+ options($('project'),result.projects||[],p=>p.id,p=>p.nombre);options($('responsible'),Array.from(new Map(result.people.map(p=>[p.person_id,p])).values()),p=>p.person_id,p=>p.person_name);$('policy').textContent=result.policyReady?'Se aplican las reglas versionadas revisadas por el equipo.':'Reglas de urgencia/reparto pendientes: revisa manualmente la prioridad y la asignación. No se ha supuesto su aprobación.';render();$('page').textContent='Página '+(page+1)+' · '+result.total+' asuntos';$('previous').disabled=page===0;$('next').disabled=(page+1)*20>=result.total;if(!busy)void prepareMissing();}catch(e){status(e.message);}finally{loading--;}}
 async function prepareMissing(){
  const missing=state.issues.filter(i=>i.automation_enabled!==false&&i.needs_response&&['open','stale'].includes(i.state)&&!attempted.has(i.id+':'+i.revision)).slice(0,20);
  if(!missing.length||busy)return;for(const i of missing)attempted.add(i.id+':'+i.revision);busy=true;let done=0,failed=0;
@@ -87,11 +94,11 @@ async function initialize() {
   session = localStorage.getItem('ceo_token');
   resetAccess('');
   page = 0;
-  if (!session) { status(teamMessage); return; }
+  if (!session) { $('accessScope').textContent = 'Sesión requerida'; status(teamMessage); return; }
   const version = generation;
   try {
     const access = await api('access');
-    if (!access.available) { status(teamMessage); return; }
+    if (!access.available) { $('accessScope').textContent = 'Cuenta de equipo requerida'; status(teamMessage); return; }
     ready = true;
     const catalog = await api('specialists');
     if (catalog.specialists?.length) roles = catalog.specialists.map(s => [s.id,s.name]);
