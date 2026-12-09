@@ -837,7 +837,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
   it('M-04: conserva identidad y rol del autor sin contaminar otras transacciones', async () => {
     expect((await request(server.app).put(endpoint).set('Authorization', authorization).send({ summary: 'Auditoría independiente' })).status).toBe(200);
     const result = await server.pool.query("SELECT actor_id, actor_role FROM meeting_review_versions WHERE artifact_id = $1 AND stage = 'edición' ORDER BY created_at DESC LIMIT 1", [artifactId]);
-    expect(result.rows[0]).toEqual({ actor_id: 'qa', actor_role: 'superadmin' });
+    expect(result.rows[0]).toEqual({ actor_id: String(reviewerId), actor_role: 'superadmin' });
     const context = await server.pool.query("SELECT NULLIF(current_setting('lyn.audit_actor_id', TRUE), '') AS actor_id");
     expect(context.rows[0].actor_id).toBeNull();
   });
@@ -850,7 +850,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
     const duplicate = await request(server.app).post(`${endpoint}/recording-notice`).set('Authorization', authorization).send({ confirmed: true, occurred_at: '2026-09-02T10:00:00Z', evidence: 'Otro texto distinto' });
     expect(duplicate.status).toBe(409);
     const notice = await server.pool.query('SELECT actor_id, actor_role, evidence FROM meeting_recording_notices WHERE artifact_id = $1', [artifactId]);
-    expect(notice.rows[0]).toMatchObject({ actor_id: 'qa', actor_role: 'superadmin' });
+    expect(notice.rows[0]).toMatchObject({ actor_id: String(reviewerId), actor_role: 'superadmin' });
     expect(notice.rows[0].evidence).toContain('fixture sintético');
   });
 
