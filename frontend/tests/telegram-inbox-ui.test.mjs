@@ -33,10 +33,10 @@ test('unlinked team identity stops background requests and can retry after linki
  const f=await fixture(false,false);
  try{
   await f.poll();await f.poll();
-  assert.deepEqual(f.calls.map(c=>c.operation),['access']);
+  assert.deepEqual(f.calls.map(c=>c.operation),['access']);assert.equal(f.dom.window.document.getElementById('metric0').textContent,'—');
   assert.match(f.dom.window.document.getElementById('status').textContent,/cuenta de equipo/);
   f.grant();f.dom.window.document.getElementById('reload').click();await tick();
-  assert.equal(f.calls.at(-1).operation,'workspace');
+  assert.equal(f.calls.at(-1).operation,'workspace');assert.equal(f.dom.window.document.getElementById('metric0').textContent,'1');
  }finally{f.dom.window.close();}
 });
 
