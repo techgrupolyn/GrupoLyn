@@ -1,0 +1,75 @@
+:root {
+  color-scheme: light;
+  --ink: #182232;
+  --muted: #536477;
+  --line: #d8e0e9;
+  --brand: #003178;
+  --surface: #fff;
+  --soft: #f4f7fa;
+  font: 15px/1.55 Inter, "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--soft);
+}
+* {box-sizing: border-box}
+body {margin: 0}
+[hidden] {display: none !important}
+a {color: var(--brand); text-underline-offset: 3px}
+:focus-visible {outline: 3px solid #277bca; outline-offset: 3px}
+.bar {background: #101c2e; color: white}
+.bar-inner,main {max-width: 1180px; margin: 0 auto; padding-inline: clamp(16px,4vw,48px)}
+.bar-inner {display: flex; align-items: center; gap: 14px; min-height: 59px}
+.bar strong {font: 700 20px Georgia,serif; letter-spacing: .08em}
+.bar span {color: #d7e0ed; border-left: 1px solid #506077; padding-left: 14px}
+.bar a {margin-left: auto; color: #fff; font-size: .88rem}
+main {padding-block: 26px 60px}
+.heading {display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px}
+h1,h2,h3,p {overflow-wrap: anywhere}
+h1 {margin: 0; font: 650 clamp(1.9rem,4vw,2.55rem)/1.2 Georgia,serif; letter-spacing: -.035em}
+h2 {margin: 0 0 14px; font-size: 1.14rem}
+h3 {font-size: 1rem}
+.tabs,.filters,.actions {display: flex; flex-wrap: wrap; gap: 10px; align-items: end}
+.tabs {margin: 0 0 22px; border-bottom: 1px solid var(--line); gap: 18px}
+.tabs a {padding: 11px 2px; font-weight: 600; font-size: .93rem; text-decoration: none; color: var(--muted)}
+.tabs [aria-current] {color: var(--brand); box-shadow: inset 0 -3px var(--brand)}
+.panel,article,.group {background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: clamp(16px,3vw,24px); margin: 0 0 16px}
+.panel > p:first-child {margin-top: 0}
+label {display: grid; gap: 5px; color: var(--muted); font-size: .88rem; font-weight: 550; min-width: 0}
+label:has(input[type=checkbox]) {display:flex; align-items:center; margin-block:9px}
+button,select,input,textarea {font: inherit; max-width: 100%; color: var(--ink)}
+button,select,input:not([type=checkbox]),textarea {border: 1px solid #bfcbd6; border-radius: 7px; padding: 9px 12px; background: var(--surface)}
+button {cursor: pointer; font-weight: 550}
+button:hover:not(:disabled) {border-color: var(--brand); background: #edf4fd}
+button:disabled {opacity: .55; cursor: default}
+button.primary,button.primary:hover:not(:disabled) {color: white; background: var(--brand); border-color: var(--brand)}
+.filters label {flex: 1 1 150px}
+.actions {align-items: center; margin: 16px 0 0}
+.actions a {font-size: .88rem}
+.muted,small {color: var(--muted)}
+.badge {display:inline-block; border-radius:20px; padding:3px 10px; background:#e8f1fd; color:var(--brand); font-size:.83rem}
+.badge:empty,#status:empty {display:none}
+#status:not(:empty) {padding: 10px 14px; background: #eaf1f8; border-radius: 7px}
+#groups {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); gap: 12px; margin-bottom: 18px}
+#groups .group {text-align: left; display: grid; gap: 6px; margin: 0; padding: 17px; border-radius: 10px; overflow-wrap: anywhere}
+.group[aria-pressed=true] {box-shadow: inset 3px 0 var(--brand); border-color:var(--brand)}
+.group small {font-weight:400}
+.message {padding: 14px 0; border-top: 1px solid var(--line)}
+pre {white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin-block: 7px 12px}
+#messages {max-height: 480px; overflow: auto; margin-block: 12px}
+#analysis:not(:empty) {border-left: 3px solid var(--brand); background: var(--soft); padding: 16px}
+hr {border: 0; border-top: 1px solid var(--line); margin: 20px 0}
+.layout {display: grid; grid-template-columns: minmax(0,1fr) minmax(240px,32%); gap: 18px}
+#context {align-self: start; position: sticky; top: 12px; max-height: 80vh; overflow: auto}
+#issues article {min-width:0}
+article label {margin:9px 0}
+textarea {width:100%; min-height:100px}
+.urgent {border-left:4px solid #af3434}
+@media(max-width:760px) {
+ .layout {grid-template-columns: 1fr} #context {position:static; max-height:none}
+ .filters button {min-height:40px} .actions {align-items:stretch}
+}
+@media(prefers-color-scheme:dark) {
+ :root {color-scheme:dark; --ink:#eee; --muted:#b3bac3; --line:#3a4048; --brand:#a9caff; --surface:#17191c; --soft:#101114}
+ .bar {background:#0a0b0d} button,select,input:not([type=checkbox]),textarea {border-color:var(--line)}
+ button.primary,button.primary:hover:not(:disabled) {background:#c3d9fa;color:#14243d}
+ button:hover:not(:disabled),.badge,#status:not(:empty) {background:#223147}
+}

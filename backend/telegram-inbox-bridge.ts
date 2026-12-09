@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import type {Express,Request} from 'express';
 type Dependencies={pool:{query:(sql:string,args:unknown[])=>Promise<{rows:any[]}>};readSession:(req:Request)=>{id?:number}|null;token?:()=>Promise<string>;fetchImpl?:typeof fetch};
-const operations=new Set(['specialists','workspace','groups','notifications','detail','policy','policy_save','classify','draft','edit','decision','approve','assign','close','not_mine']);
+const operations=new Set(['access','specialists','workspace','groups','notifications','detail','policy','policy_save','classify','draft','edit','decision','approve','assign','close','not_mine']);
 export function registerTelegramInboxBridge(app:Express,deps:Dependencies){
  let active=0;
  app.post('/api/telegram/inbox',async(req,res)=>{
@@ -15,7 +15,9 @@ export function registerTelegramInboxBridge(app:Express,deps:Dependencies){
    const identity=(await deps.pool.query(`select e.id from usuarios u join empleados e on e.activo and
     ((u.auth_provider='supabase' and e.id=u.external_auth_user_id) or (u.external_auth_user_id is null and lower(e.email)=lower(u.email)))
     where u.id=$1 and u.activo`,[session.id])).rows;
-   if(identity.length!==1||!/^[-a-f0-9]{36}$/i.test(identity[0].id)){res.status(403).json({error:'Accede con tu identidad de equipo vinculada a Club LYN.'});return;}
+   const linked=identity.length===1&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(identity[0].id);
+   if(req.body.operation==='access'){res.json({available:linked});return;}
+   if(!linked){res.status(403).json({code:'team_identity_required',error:'Inicia sesión en el Superagente con tu cuenta de equipo vinculada a Club LYN para abrir la bandeja.'});return;}
    if(active>=4){res.status(429).json({error:'Hay varias operaciones en curso. Inténtalo de nuevo.'});return;}active++;counted=true;
    const token=await(deps.token?deps.token():readFile(process.env.TELEGRAM_CENTRAL_CONFIG_FILE||'/etc/club-telegram-central/config.json','utf8').then(s=>JSON.parse(s).token));
    if(typeof token!=='string'||token.length<40)throw Error();

@@ -43,3 +43,13 @@ for(const testOnly of [true,false])test('the conversation page states its authen
  const dom=fixtureDom(async()=>({ok:true,json:async()=>({testOnly,conversations:[]})}));
  try{await tick();assert.match(dom.window.document.getElementById('scope').textContent,testOnly?/Grupos de prueba/:/Grupos reales autorizados por Club LYN/);}finally{dom.window.close();}
 });
+
+test('a complete period containing only attachments cannot submit an empty analysis',async()=>{
+ const calls=[];
+ const dom=fixtureDom(async url=>{calls.push(url);return{ok:true,json:async()=>url.endsWith('conversations')?{conversations:fixtureRows}:{messages:[]}};});
+ try{
+  await tick();const d=dom.window.document;d.querySelector('#groups button').click();await tick();
+  assert.equal(d.getElementById('analyze').disabled,true);d.getElementById('analyze').click();
+  assert.equal(calls.some(url=>url.endsWith('analyze')),false);
+ }finally{dom.window.close();}
+});

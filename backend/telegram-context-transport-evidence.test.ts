@@ -28,6 +28,6 @@ test('preserving Markdown text does not accept empty citations or misclassify mi
   globalThis.fetch=async()=>{requests++;return new Response(JSON.stringify({output_text:table(row)}),{status:200});};
   await assert.rejects(run(),TelegramEvidenceError);
  }
- assert.equal(requests,2);
+ assert.equal(requests,4,'each rejected analysis has at most one audited retry');
 });
 after(()=>{globalThis.fetch=originalFetch;if(originalKey===undefined)delete process.env.GOOGLE_GEMINI_API_KEY;else process.env.GOOGLE_GEMINI_API_KEY=originalKey;configureAiPrivacy(undefined);});

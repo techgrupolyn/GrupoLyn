@@ -114,3 +114,19 @@ test('agent result preserves the unmodified candidate and verifies only the alre
  assert.ok(!result.text.includes('"No consta inicio / ejecución no confirmada"'));assert.equal(result.evidenceValidation.absenceRows,1);
  await assert.rejects(runTelegramAgent({chatId:'telegram:literal-guard',messages:[{timestamp:Date.now(),remitente:'Equipo',texto:'Entrega pendiente.'}],specialist:{modelo:'flash'},callAgent:async()=>({text:evidenceTable(['| Entrega | "entrega ejecutada" | Confirmado |']),provider:'gemini',model:'fixture',fallback:false})}),TelegramEvidenceError);
 });
+
+test('ordinary conversations retry once and quote only the masked message body',async()=>{
+ configure();
+ const message={timestamp:'2026-12-08T10:00:00Z',remitente:'Equipo',texto:'¿Podéis revisar esta consulta?'};
+ const row=(quote:string,state='Mensaje del periodo')=>evidenceTable(['| Comunicación | "'+quote+'" | '+state+' |']);
+ const run=(answers:string[])=>runTelegramAgent({chatId:'telegram:consulta',messages:[message],specialist:{modelo:'flash'},callAgent:async()=>{
+  assert.ok(answers.length,'bounded attempts'); return{text:answers.shift()!,provider:'gemini',model:'fixture',fallback:false};
+ }});
+ const good=row(message.texto);
+ const result=await run(['Etiqueta desconocida',good]);
+ assert.equal(result.evidenceValidation.attempts,2);
+ assert.equal(result.evidenceValidation.verifiedQuotes,1);
+ for(const bad of [row('Aprobado'),row('Equipo'),row(message.texto,'Presupuesto aprobado')]){
+  await assert.rejects(run([bad,bad]),TelegramEvidenceError);
+ }
+});
