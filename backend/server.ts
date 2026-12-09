@@ -221,6 +221,27 @@ app.use(cors({
 }));
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(compression());
+// A local administrator can be renamed without changing the id used by the audit history.
+// Reject sessions issued to the old login immediately, including in the SSO and Telegram routes below.
+app.use('/api', async (req, res, next) => {
+  if (!req.header('authorization')?.startsWith('Bearer ') || req.path === '/auth/ceo-login') return next();
+  const session = readCeoSession(req);
+  if (session?.rol !== 'superadmin') return next();
+  try {
+    const current = await pool.query(
+      'SELECT 1 FROM usuarios WHERE id = $1 AND usuario = $2 AND rol = $3 AND activo',
+      [session.id, session.usuario, session.rol],
+    );
+    if (!current.rowCount) {
+      res.status(401).json({ error: 'Vuelve a iniciar sesión en el dashboard' });
+      return;
+    }
+  } catch {
+    res.status(503).json({ error: 'No se pudo verificar la sesión del dashboard' });
+    return;
+  }
+  next();
+});
 app.use('/api/integrations/club-lyn/phone-evidence', createPhoneEvidenceRouter(phoneEvidenceConfigFromEnv(), createPhoneEvidenceLookup(pool), createPhonePrefixInference(pool)));
 app.use(createAgentCrossSso({pool,readSession: readCeoSession,createToken:createCeoToken}));
 app.use('/api/club/protocolos', express.json({ limit: '20kb' }), createClubProtocolRouter({
@@ -1066,7 +1087,12 @@ async function ensureDatabaseSchema(): Promise<void> {
   await ensureWhatsAppReliability(pool);
   await pool.query(
     `INSERT INTO usuarios (usuario, contraseña, password_hash, nombre, rol)
-     VALUES ('superadmin', '', $1, 'Super Administrador', 'superadmin')
+     SELECT 'superadmin', '', $1, 'Super Administrador', 'superadmin'
+     WHERE EXISTS (SELECT 1 FROM usuarios WHERE usuario = 'superadmin')
+        OR NOT EXISTS (
+       SELECT 1 FROM usuarios
+       WHERE rol = 'superadmin' AND auth_provider = 'local' AND usuario <> 'superadmin'
+     )
      ON CONFLICT (usuario) DO UPDATE
        SET password_hash = COALESCE(NULLIF(usuarios.password_hash, ''), EXCLUDED.password_hash),
            contraseña = ''`,
@@ -1218,7 +1244,7 @@ function readCeoSession(req: Request): CeoSession | null {
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const [payload, signature] = token.split('.');
   const expected = payload ? createHmac('sha256', CEO_SESSION_SECRET).update(payload).digest('base64url') : '';
-  if (!payload || !signature || signature.length !== expected.length || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
+  if (!payload || !signature || Buffer.byteLength(signature) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as CeoSession;
     return session.exp && session.exp > Date.now() ? session : null;

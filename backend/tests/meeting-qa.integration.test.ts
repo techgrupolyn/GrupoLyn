@@ -28,8 +28,8 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
   const projectId = `qa-project-${artifactId}`;
   let userId: number;
   const secret = 'isolated-qa-session-secret';
-  const payload = Buffer.from(JSON.stringify({ usuario: 'qa', nombre: 'Revisor QA', rol: 'superadmin', exp: Date.now() + 3600000 })).toString('base64url');
-  const authorization = `Bearer ${payload}.${createHmac('sha256', secret).update(payload).digest('base64url')}`;
+  let authorization: string;
+  let reviewerId: number | undefined;
   const endpoint = `/api/meetings/${artifactId}`;
 
   beforeAll(async () => {
@@ -47,6 +47,15 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
     server = await import('../server.ts');
     await server.pool.query(await readFile(new URL('../../schema.sql', import.meta.url), 'utf8'));
     await server.ensureDatabaseSchema();
+    const { hashPassword } = await import('../contrasenas.ts');
+    const password = randomUUID();
+    const reviewer = await server.pool.query(
+      "INSERT INTO usuarios(usuario, nombre, rol, auth_provider, password_hash) VALUES ('qa', 'Revisor QA', 'superadmin', 'local', $1) RETURNING id",
+      [hashPassword(password)],
+    );
+    reviewerId = reviewer.rows[0].id;
+    const login = await request(server.app).post('/api/auth/ceo-login').send({ usuario: 'qa', password }).expect(200);
+    authorization = `Bearer ${login.body.token}`;
     await server.pool.query(`INSERT INTO google_drive_connections (id, google_email, access_token_encrypted, refresh_token_encrypted, created_by) VALUES ($1, $2, 'unused', 'unused', 'qa')`, [connectionId, `${connectionId}@example.test`]);
     await server.pool.query("UPDATE google_drive_connections SET access_token_encrypted = $2, expires_at = NOW() + INTERVAL '1 hour' WHERE id = $1", [connectionId, encryptGoogleDriveSecret('synthetic-qa-token', process.env.GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY)]);
     await server.pool.query(`INSERT INTO google_drive_folders (id, connection_id, google_folder_id, label, created_by) VALUES ($1::uuid, $2, $1::text, 'Carpeta QA', 'qa')`, [folderId, connectionId]);
@@ -63,6 +72,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
       try {
         await server.pool.query('DELETE FROM google_drive_connections WHERE id = $1', [connectionId]);
         await server.pool.query('DELETE FROM usuarios WHERE id = $1', [userId]);
+        await server.pool.query('DELETE FROM usuarios WHERE id = $1', [reviewerId]);
         await server.pool.query('DELETE FROM empleados WHERE id = $1', [employeeId]);
         await server.pool.query('DELETE FROM proyectos WHERE id = $1', [projectId]);
         await server.pool.query('DELETE FROM organigrama_cargos WHERE id = ANY($1::varchar[])', [[`${employeeId}-pmc`, `${employeeId}-operations`, `${employeeId}-director`]]);
@@ -827,7 +837,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
   it('M-04: conserva identidad y rol del autor sin contaminar otras transacciones', async () => {
     expect((await request(server.app).put(endpoint).set('Authorization', authorization).send({ summary: 'Auditoría independiente' })).status).toBe(200);
     const result = await server.pool.query("SELECT actor_id, actor_role FROM meeting_review_versions WHERE artifact_id = $1 AND stage = 'edición' ORDER BY created_at DESC LIMIT 1", [artifactId]);
-    expect(result.rows[0]).toEqual({ actor_id: 'qa', actor_role: 'superadmin' });
+    expect(result.rows[0]).toEqual({ actor_id: String(reviewerId), actor_role: 'superadmin' });
     const context = await server.pool.query("SELECT NULLIF(current_setting('lyn.audit_actor_id', TRUE), '') AS actor_id");
     expect(context.rows[0].actor_id).toBeNull();
   });
@@ -840,7 +850,7 @@ describe.skipIf(!databaseUrl)('QA reuniones contra PostgreSQL aislado', () => {
     const duplicate = await request(server.app).post(`${endpoint}/recording-notice`).set('Authorization', authorization).send({ confirmed: true, occurred_at: '2026-09-02T10:00:00Z', evidence: 'Otro texto distinto' });
     expect(duplicate.status).toBe(409);
     const notice = await server.pool.query('SELECT actor_id, actor_role, evidence FROM meeting_recording_notices WHERE artifact_id = $1', [artifactId]);
-    expect(notice.rows[0]).toMatchObject({ actor_id: 'qa', actor_role: 'superadmin' });
+    expect(notice.rows[0]).toMatchObject({ actor_id: String(reviewerId), actor_role: 'superadmin' });
     expect(notice.rows[0].evidence).toContain('fixture sintético');
   });
 
