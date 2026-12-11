@@ -81,3 +81,12 @@ test('bandeja v2 reserves urgency for the customer and rejects extra model decis
  for(const invalid of [{priority:'urgente'},{confidence:1.2},{category:'inventada'}])
   await assert.rejects(processTelegramResponses({...deps,callAgent:agent({...classified,...invalid})},{...request,contract:'inbox-v2'}),/invalid_response_output/);
 });
+
+test('historial completo pagina con cursor, busca con parámetros y requiere el grupo autorizado',async()=>{
+ const f=fixture(),calls:any[]=[];
+ const deps={...f.deps,pool:{query:async(sql:string,args:any[])=>{calls.push({sql,args});return {rows:Array.from({length:101},(_,n)=>({...row,telegram_message_id:200-n}))};}}};
+ const result=await processTelegramResponses(deps,{...request,mode:'history',messages:[],search:'llaves'});
+ assert.equal(result.messages.length,100);assert.equal(result.nextCursor,'101');
+ assert.equal(calls[0].args.at(-1),'llaves');assert.ok(!calls[0].sql.includes('llaves'));assert.equal(f.calls.length,0);
+ await assert.rejects(processTelegramResponses(deps,{...request,mode:'history',groupId:crypto.randomUUID(),messages:[]}),/context_denied/);
+});
