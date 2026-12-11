@@ -70,3 +70,14 @@ test('catalog and generation reuse all active registered specialists, including 
  await assert.rejects(processTelegramResponses(deps,{...request,mode:'draft',primaryRole:'inactivo',supportRoles:[]}),/invalid_response_request/);
 });
 
+
+test('bandeja v2 reserves urgency for the customer and rejects extra model decisions',async()=>{
+ const {deps}=fixture();
+ const classified={messageId:'1',topic:'Medidas',category:'obra',confidence:.91,primaryRole:'pmc'};
+ const agent=(item:any)=>async()=>({text:JSON.stringify({issues:[item]}),provider:'gemini',model:'fixture',fallback:false});
+ const result=await processTelegramResponses({...deps,callAgent:agent(classified)},{...request,contract:'inbox-v2'});
+ assert.equal(result.issues[0].priority,'pendiente');
+ assert.equal(result.issues[0].category,'obra');
+ for(const invalid of [{priority:'urgente'},{confidence:1.2},{category:'inventada'}])
+  await assert.rejects(processTelegramResponses({...deps,callAgent:agent({...classified,...invalid})},{...request,contract:'inbox-v2'}),/invalid_response_output/);
+});

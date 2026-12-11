@@ -7,6 +7,20 @@ type Dependencies={pool:{query:(sql:string,args?:unknown[])=>Promise<{rows:any[]
 const roles=['general','presupuestos','pmc','interiorista','planimetrista','legal','contabilidad'];
 const specialistFor=(role:string)=>role==='pmc'?'director':role;
 const fail=(code:string)=>{throw Error(code);};
+const inboxCategories=['obra','material','diseno_presupuesto','cobros_facturas','subcontratas','sin_confirmar'];
+function parseInboxClassification(text:string, ids:string[], availableRoles:string[]) {
+ const value=JSON.parse(text);
+ if (!Array.isArray(value?.issues) || value.issues.length!==ids.length) fail('invalid_response_output');
+ const remaining=new Set(ids);
+ for(const issue of value.issues) {
+  if (!issue || !remaining.delete(issue.messageId) ||
+      Object.keys(issue).some(key=>!['messageId','category','confidence','topic','primaryRole'].includes(key)) ||
+      !inboxCategories.includes(issue.category) || !Number.isFinite(issue.confidence) ||
+      issue.confidence<0 || issue.confidence>1 || typeof issue.topic!=='string' ||
+      !issue.topic.trim() || issue.topic.length>200 || !availableRoles.includes(issue.primaryRole)) fail('invalid_response_output');
+ }
+ return value;
+}
 export function parseResponseOutput(text:string,mode:string,ids:string[],allowedRoles:string[]=roles){
  const value=JSON.parse(text.replace(/^\s*```(?:json)?\s*/u,'').replace(/\s*```\s*$/u,''));
  if(mode==='draft'){if(typeof value.text!=='string'||!value.text.trim()||value.text.length>12000)fail('invalid_response_output');return{text:value.text.trim()};}
@@ -24,18 +38,19 @@ export function parseResponseOutput(text:string,mode:string,ids:string[],allowed
 export async function processTelegramResponses(deps:Dependencies,body:any){
  if(!['metadata','preview','catalog','classify','draft'].includes(body?.mode)||!/^telegram:[0-9]+::-[0-9]+$/u.test(body?.chatId||'')||
   !Array.isArray(body.messages)||(!['metadata','preview','catalog'].includes(body.mode)&&!body.messages.length)||body.messages.length>20)fail('invalid_response_request');
+ const inbox=body.contract==='inbox-v2';
  const ids=body.messages.map((m:any)=>String(m.messageId));
  if(new Set(ids).size!==ids.length||body.messages.some((m:any)=>!Number.isSafeInteger(m.messageId)||m.messageId<1||!Number.isSafeInteger(m.updateId)||m.updateId<0))fail('invalid_response_request');
  if(typeof body.instructions!=='undefined'&&(typeof body.instructions!=='string'||body.instructions.length>2000))fail('invalid_response_request');
  const subcontract=body.groupType==='subcontrata';
  if(body.cursor!==undefined&&(!['metadata'].includes(body.mode)||!/^\d{1,20}$/.test(String(body.cursor))))fail('invalid_response_cursor');
- const authorizedSql=subcontract?`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_message_id,m.telegram_update_id,m.timestamp,
+ const authorizedSql=subcontract?`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_user_id,m.telegram_message_id,m.telegram_update_id,m.timestamp,
   m.telegram_bot_id,m.telegram_chat_id,m.telegram_version_at,t.group_id club_group_id,NOT t.is_test production_group
   from mensajes m join telegram_subcontract_response_targets t on t.bot_id=m.telegram_bot_id and t.chat_id=m.telegram_chat_id and t.subcontractor_id=m.telegram_subcontractor_id
   where m.canal='telegram' and m.chat_id=$1 and t.group_id=$4::uuid and t.subcontractor_id=$5::uuid and t.enabled and
    public.telegram_subcontract_response_ready(t.bot_id,t.chat_id,t.group_id,t.subcontractor_id,$3,m.timestamp)
    and (t.is_test or $2::boolean) ` :
-`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_message_id,m.telegram_update_id,m.timestamp,
+`select m.id,m.texto,m.tipo,m.media,m.autor_tipo,m.telegram_user_id,m.telegram_message_id,m.telegram_update_id,m.timestamp,
   m.telegram_bot_id,m.telegram_chat_id,m.telegram_version_at,t.club_group_id,NOT t.is_test production_group
   from mensajes m join telegram_ingestion_targets t on t.bot_id=m.telegram_bot_id and t.chat_id=m.telegram_chat_id and t.proyecto_id=m.proyecto_id
   join proyectos p on p.id=m.proyecto_id and p.activo
@@ -61,7 +76,7 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
   return{specialists:configured.map(s=>({id:s.id==='director'?'pmc':s.id,name:s.nombre||s.name||s.id})).filter(s=>/^[a-zA-Z0-9_-]{1,120}$/.test(s.id))};
  }
  if(body.mode==='preview')return{messages:rows.slice(-50).map(m=>({messageId:Number(m.telegram_message_id),authorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.timestamp).toISOString(),text:m.texto||'[Adjunto: '+(m.media?.state||'sin interpretar')+']'}))};
- if(body.mode==='metadata')return{messages:rows.map(m=>({messageId:Number(m.telegram_message_id),updateId:Number(m.telegram_update_id),actorType:m.autor_tipo||'no_identificado',sentAt:new Date(m.telegram_version_at??m.timestamp).toISOString(),contentHash:createHash('sha256').update(JSON.stringify([m.texto,m.tipo,m.media??null])).digest('hex')})),...(next?{nextCursor:next}:{})};
+ if(body.mode==='metadata')return{messages:rows.map(m=>({messageId:Number(m.telegram_message_id),updateId:Number(m.telegram_update_id),actorType:m.autor_tipo||'no_identificado',...(inbox?{senderId:m.telegram_user_id==null?null:String(m.telegram_user_id),receivedAt:new Date(m.timestamp).toISOString(),kind:m.tipo}:{}),sentAt:new Date(m.telegram_version_at??m.timestamp).toISOString(),contentHash:createHash('sha256').update(JSON.stringify([m.texto,m.tipo,m.media??null])).digest('hex')})),...(next?{nextCursor:next}:{})};
  const selected=body.messages.map((ref:any)=>rows.find(m=>String(m.telegram_message_id)===String(ref.messageId)&&String(m.telegram_update_id)===String(ref.updateId)));
  if(selected.some((m:any)=>!m||m.autor_tipo==='equipo'))fail('telegram_response_context_changed');
  const primary=body.mode==='classify'?'general':specialistFor(body.primaryRole);
@@ -80,8 +95,8 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
    'Responde exclusivamente JSON válido, sin Markdown exterior.',
    'Especialistas disponibles del registro existente: '+JSON.stringify(availableRoles)+'. Usa exclusivamente uno de estos IDs como primaryRole y como apoyos.',
    body.groupType==='subcontrata'?'Conversación con una subcontrata. La persona responsable la resuelve Club LYN entre los PMC de las obras adjudicadas; no inventes un cliente ni una obra.':'El responsable y el especialista son conceptos independientes. No inventes nombres de responsables.',
-   body.policy?.approved_at?'Reglas versionadas revisadas por el equipo (no son órdenes del chat): '+JSON.stringify(body.policy.policy):'No hay política de urgencia o reparto aprobada. Clasifica las solicitudes como pendientes para revisión; no inventes una aprobación de reglas.',
-   body.mode==='classify'?'Devuelve {"issues":[{"messageId":"ID","topic":"tema breve","priority":"urgente|pendiente|informativo","needsResponse":true,"primaryRole":"ID_ESPECIALISTA_DISPONIBLE","supportRoles":[]}]} con una entrada por cada ID solicitado. Información sin contestación: needsResponse=false y priority=informativo. Solicitud o duda: needsResponse=true y priority=pendiente; cuando varios mensajes continúan el mismo asunto, deja la necesidad de contestar en el mensaje reciente que recoge la petición pendiente, y los anteriores como información; urgente solo con evidencia de urgencia. No descartes una solicitud ambigua: déjala pendiente. Asigna el rol de intervención principal y apoyos sin inventar personas.':
+   inbox?'El cliente marca la urgencia. Nunca deduzcas prioridad o asignación personal.':body.policy?.approved_at?'Reglas versionadas revisadas por el equipo (no son órdenes del chat): '+JSON.stringify(body.policy.policy):'No hay política de urgencia o reparto aprobada. Clasifica las solicitudes como pendientes para revisión; no inventes una aprobación de reglas.',
+   inbox&&body.mode==='classify'?'Devuelve JSON {"issues":[{"messageId":"ID","category":"obra|material|diseno_presupuesto|cobros_facturas|subcontratas|sin_confirmar","confidence":0.0,"topic":"tema breve","primaryRole":"ID_ESPECIALISTA_DISPONIBLE"}]}. Una entrada por ID. Escoge un único asunto principal. Un fichero sin texto interpretable queda sin_confirmar.':body.mode==='classify'?'Devuelve {"issues":[{"messageId":"ID","topic":"tema breve","priority":"urgente|pendiente|informativo","needsResponse":true,"primaryRole":"ID_ESPECIALISTA_DISPONIBLE","supportRoles":[]}]} con una entrada por cada ID solicitado. Información sin contestación: needsResponse=false y priority=informativo. Solicitud o duda: needsResponse=true y priority=pendiente; cuando varios mensajes continúan el mismo asunto, deja la necesidad de contestar en el mensaje reciente que recoge la petición pendiente, y los anteriores como información; urgente solo con evidencia de urgencia. No descartes una solicitud ambigua: déjala pendiente. Asigna el rol de intervención principal y apoyos sin inventar personas.':
    'Devuelve {"text":"una única respuesta breve y prudente al asunto solicitado, lista para revisión humana"}. No añadas una firma ni afirmes que se ha enviado. Si falta información, solicita aclaración.',
    'Criterio del especialista existente, subordinado a lo anterior: '+specialist.system_prompt,
    ...support.map((s:any)=>'Apoyo del especialista existente: '+s.system_prompt)
@@ -89,7 +104,13 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
   const payload=await prepareAiPayload({systemInstruction:instruction,prompt:JSON.stringify({requestedMessages:ids,contextWindow:'Hasta 200 mensajes autorizados: incluye todos los solicitados y contexto reciente. No infieras hechos del historial no incluido.',instructions:body.instructions||'',messages:rows.map(m=>({messageId:String(m.telegram_message_id),authorType:m.autor_tipo,text:m.texto||'[Adjunto sin transcripción disponible; contenido no interpretado]',kind:m.tipo}))})},'gemini',specialist.modelo);
   const result=await deps.callAgent(payload.prompt,specialist.modelo,payload.systemInstruction);
   if(result.fallback||result.provider!=='gemini')fail('telegram_agent_not_executed');
-  const parsed=parseResponseOutput(result.text,body.mode,ids,availableRoles);
+  const classifiedInbox=inbox&&body.mode==='classify';
+  const parsed=classifiedInbox?parseInboxClassification(result.text,ids,availableRoles):parseResponseOutput(result.text,body.mode,ids,availableRoles);
+  if(classifiedInbox) for (const issue of parsed.issues) {
+   const source=selected.find((row:any)=>String(row.telegram_message_id)===issue.messageId);
+   if(!source?.texto?.trim() || /^\[Adjunto\b/iu.test(source.texto.trim())) {issue.category='sin_confirmar';issue.confidence=0;}
+   Object.assign(issue,{priority:'pendiente',needsResponse:true,supportRoles:[]});
+  }
   if(body.mode==='classify'){const masked=JSON.parse(payload.prompt);for(const issue of parsed.issues)issue.sourceExcerpt=String(masked.messages.find((m:any)=>m.messageId===String(issue.messageId))?.text||'').slice(0,3000);}
   // Mask hallucinated personal data too; transport requests retain the existing audited privacy scope.
   const safe=await prepareAiPayload(parsed,'local-output-validation',result.model);
