@@ -115,6 +115,11 @@ export async function processTelegramResponses(deps:Dependencies,body:any){
   // Mask hallucinated personal data too; transport requests retain the existing audited privacy scope.
   const safe=await prepareAiPayload(parsed,'local-output-validation',result.model);
   parseResponseOutput(JSON.stringify(safe),body.mode,ids,availableRoles);
+  // Provenance is attached only after masking and validation, never exposed to the classifier.
+  if(classifiedInbox) for(const issue of safe.issues){
+   const row=selected.find((m:any)=>String(m.telegram_message_id)===issue.messageId);
+   Object.assign(issue,{senderId:row.telegram_user_id==null?null:String(row.telegram_user_id),receivedAt:new Date(row.timestamp).toISOString(),updateId:Number(row.telegram_update_id)});
+  }
   return{...safe,source:'Telegram',provider:result.provider,model:result.model,outputSha256:createHash('sha256').update(result.text).digest('hex')};
  });
 }
