@@ -70,3 +70,34 @@ test('catalog and generation reuse all active registered specialists, including 
  await assert.rejects(processTelegramResponses(deps,{...request,mode:'draft',primaryRole:'inactivo',supportRoles:[]}),/invalid_response_request/);
 });
 
+
+test('bandeja v2 reserves urgency for the customer and rejects extra model decisions',async()=>{
+ const {deps}=fixture();
+ const classified={messageId:'1',topic:'Medidas',category:'obra',confidence:.91,primaryRole:'pmc'};
+ const agent=(item:any)=>async()=>({text:JSON.stringify({issues:[item]}),provider:'gemini',model:'fixture',fallback:false});
+ const result=await processTelegramResponses({...deps,callAgent:agent(classified)},{...request,contract:'inbox-v2'});
+ assert.equal(result.issues[0].priority,'pendiente');
+ assert.equal(result.issues[0].category,'obra');
+ for(const invalid of [{priority:'urgente'},{confidence:1.2},{category:'inventada'}])
+  await assert.rejects(processTelegramResponses({...deps,callAgent:agent({...classified,...invalid})},{...request,contract:'inbox-v2'}),/invalid_response_output/);
+});
+
+test('historial completo pagina con cursor, busca con parámetros y requiere el grupo autorizado',async()=>{
+ const f=fixture(),calls:any[]=[];
+ const deps={...f.deps,pool:{query:async(sql:string,args:any[])=>{calls.push({sql,args});return {rows:Array.from({length:101},(_,n)=>({...row,telegram_message_id:200-n}))};}}};
+ const result=await processTelegramResponses(deps,{...request,mode:'history',messages:[],search:'llaves'});
+ assert.equal(result.messages.length,100);assert.equal(result.nextCursor,'101');
+ assert.equal(calls[0].args.at(-1),'llaves');assert.ok(!calls[0].sql.includes('llaves'));assert.equal(f.calls.length,0);
+ await assert.rejects(processTelegramResponses(deps,{...request,mode:'history',groupId:crypto.randomUUID(),messages:[]}),/context_denied/);
+});
+
+test('un adjunto sin texto se remite al PMC por confirmar; autor y fecha original quedan fuera del prompt',async()=>{
+ const {deps}=fixture(),calls:string[]=[];
+ const file={...row,texto:'',tipo:'document',telegram_user_id:'12345678940',telegram_version_at:'2026-12-11T12:00:00Z'};
+ const service={...deps,pool:{query:async(sql:string)=>sql.includes('from mensajes')?{rows:[file]}:{rows:[{id:'general'},{id:'director'}]}},
+ callAgent:async(prompt:string)=>{calls.push(prompt);return {text:JSON.stringify({issues:[{messageId:'1',category:'obra',confidence:1,topic:'Archivo',primaryRole:'general'}]}),provider:'gemini',model:'fixture',fallback:false};}};
+ const result=await processTelegramResponses(service,{...request,contract:'inbox-v2'});
+ assert.equal(result.issues[0].category,'sin_confirmar');assert.equal(result.issues[0].confidence,0);
+ assert.equal(result.issues[0].senderId,file.telegram_user_id);assert.equal(result.issues[0].receivedAt,new Date(row.timestamp).toISOString());
+ assert.ok(!calls[0].includes(file.telegram_user_id));assert.equal(result.issues[0].priority,'pendiente');
+});
